@@ -108,15 +108,11 @@ function ghapi() {
 
 [[ -f /tmp/wezterm.releases.json ]] || ghapi /repos/wezterm/wezterm/releases > /tmp/wezterm.releases.json
 [[ -f /tmp/wezterm.nightly.json ]] || ghapi /repos/wezterm/wezterm/releases/tags/nightly > /tmp/wezterm.nightly.json
-python3 ci/subst-release-info.py || exit 1
-python3 ci/generate-docs.py || exit 1
+ci/subst-release-info.py || exit 1
+ci/generate-docs.py || exit 1
 
 # Adjust path to pick up pip-installed binaries
 PATH="$HOME/.local/bin:$PATH"
-
-if hash black 2>/dev/null ; then
-  black ci/generate-docs.py ci/subst-release-info.py
-fi
 
 cp "assets/icon/terminal.png" docs/favicon.png
 cp "assets/icon/wezterm-icon.svg" docs/favicon.svg

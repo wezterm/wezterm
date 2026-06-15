@@ -1,0 +1,40 @@
+[project]
+name = "wezterm-ci"
+version = "0.0.0"
+requires-python = "==3.14.*"
+
+# Pinned lint tools; install locally via `pip install '.[lint]'`; on CI via uv
+# (Keep in sync with the versions provided by the nix devShell)
+[project.optional-dependencies]
+lint = [
+    "pyrefly==1.5.3",
+    "ruff==0.17.7",
+]
+
+[tool.ruff]
+include = [
+    "generate-docs.py",
+    # == The following files are not ready to be checked yet
+    # "generate-workflows.py",
+    # "subst-release-info.py",
+    # "update-doc-versions.py",
+]
+
+[tool.pyrefly]
+project-includes = [
+    "generate-docs.py",
+    # == The following files are not ready to be checked yet
+    # "generate-workflows.py",
+    # "subst-release-info.py",
+    # "update-doc-versions.py",
+]
+
+# Needed so pip/uv can build this metadata-only project without trying to
+# package the loose scripts sitting next to it.
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools]
+packages = [] # deps only, no packages
+
+# vim:set sw=4:
