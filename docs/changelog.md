@@ -328,6 +328,8 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* `MuxWindow:spawn_tab` and `Pane:split` ignored `cwd` when `args` was also
+  specified, using the current pane's directory instead. #8150
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
