@@ -244,6 +244,17 @@ fn tile_left(line: &Line, x: usize) -> f32 {
         .into_inner()
 }
 
+/// The image is fit into the placement's grid when rendering, so that it
+/// keeps its aspect ratio however the client sized the grid.
+#[test]
+fn kitty_unicode_placeholder_tiles_fit_to_grid() {
+    let term = placeholder_tiles(3, 0, "");
+    let lines = term.screen().visible_lines();
+    let cell = lines[0].visible_cells().next().unwrap();
+    let images = cell.attrs().images().expect("image tile attached");
+    assert_eq!(images[0].fits_to_grid(), true);
+}
+
 /// A client that replaces a virtual placement, for example to redraw it at
 /// a new size, must see existing placeholder cells cut from the new grid.
 #[test]

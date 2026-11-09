@@ -93,8 +93,9 @@ struct KittyVirtualPlacement {
 }
 
 impl KittyVirtualPlacement {
-    /// The slice of the image shown by the placeholder cell at (row, col)
-    /// of this placement, or None if that lies outside the grid.
+    /// The tile for the placeholder cell at (row, col) of this placement,
+    /// as its position within the grid that the renderer fits the image
+    /// into, or None if that lies outside the grid.
     fn tile(&self, row: u32, col: u32) -> Option<(TextureCoordinate, TextureCoordinate)> {
         if row as usize >= self.rows || col as usize >= self.cols {
             return None;
@@ -430,8 +431,8 @@ impl TerminalState {
         let mut cell = Cell::new(' ', pen.clone());
 
         if let Some((top_left, bottom_right)) = vp.tile(row, col) {
-            cell.attrs_mut()
-                .attach_image(Box::new(ImageCell::with_z_index(
+            cell.attrs_mut().attach_image(Box::new(
+                ImageCell::with_z_index(
                     top_left,
                     bottom_right,
                     img,
@@ -442,7 +443,9 @@ impl TerminalState {
                     0,
                     Some(image_id),
                     placement_id,
-                )));
+                )
+                .fit_to_grid(),
+            ));
         }
 
         if cell.attrs().images().is_some() {
