@@ -205,6 +205,18 @@ impl ImageCell {
         true
     }
 
+    /// Show a different slice of the image, at a different z-index.
+    pub fn set_tile(
+        &mut self,
+        top_left: TextureCoordinate,
+        bottom_right: TextureCoordinate,
+        z_index: i32,
+    ) {
+        self.top_left = top_left;
+        self.bottom_right = bottom_right;
+        self.z_index = z_index;
+    }
+
     /// negative z_index is rendered beneath the text layer.
     /// >= 0 is rendered above the text.
     /// negative z_index < INT32_MIN/2 will be drawn under cells

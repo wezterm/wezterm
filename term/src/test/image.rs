@@ -197,6 +197,101 @@ fn kitty_unicode_placeholder_without_placement_id_matches_any_placement() {
     assert_eq!(images[0].image_id(), Some(42));
 }
 
+/// Under tmux passthrough the graphics APC and the placeholder text
+/// travel on independent paths and can arrive in either order. Cells
+/// printed before the image and placement exist must resolve once both
+/// have arrived.
+#[test]
+fn kitty_unicode_placeholder_resolves_when_placement_arrives_late() {
+    let mut term = TestTerm::new(3, 10, 0);
+
+    term.print("\x1b[38;2;0;0;42m");
+    term.print("\u{10eeee}\u{305}\u{305}");
+    {
+        let lines = term.screen().visible_lines();
+        let cell = lines[0].visible_cells().next().unwrap();
+        assert_eq!(cell.attrs().images().is_none(), true);
+    }
+
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=100;{}\x1b\\", TINY_PNG_BASE64);
+    term.print(seq.as_bytes());
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=2,r=2\x1b\\");
+
+    let lines = term.screen().visible_lines();
+    let cells: Vec<_> = lines[0].visible_cells().collect();
+    assert_eq!(cells[0].str(), " ");
+    let images = cells[0].attrs().images().expect("resolved tile");
+    assert_eq!(images[0].image_id(), Some(42));
+}
+
+/// Prints the first two tiles of a 2x2 placement of image 42, the placement
+/// created with the given extra keys.
+fn placeholder_tiles(rows: usize, scrollback: usize, placement_keys: &str) -> TestTerm {
+    let mut term = TestTerm::new(rows, 10, scrollback);
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=100;{}\x1b\\", TINY_PNG_BASE64);
+    term.print(seq.as_bytes());
+    term.print(format!("\x1b_Ga=p,U=1,i=42,C=1,c=2,r=2{}\x1b\\", placement_keys).as_bytes());
+    term.print("\x1b[38;2;0;0;42m");
+    term.print("\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}");
+    term
+}
+
+fn tile_left(line: &Line, x: usize) -> f32 {
+    let cell = line.visible_cells().nth(x).unwrap();
+    cell.attrs().images().expect("image tile attached")[0]
+        .top_left()
+        .x
+        .into_inner()
+}
+
+/// A client that replaces a virtual placement, for example to redraw it at
+/// a new size, must see existing placeholder cells cut from the new grid.
+#[test]
+fn kitty_unicode_placeholder_rebinds_to_replaced_placement() {
+    let mut term = placeholder_tiles(3, 0, "");
+    assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 0.5);
+
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=4,r=4\x1b\\");
+
+    assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 0.25);
+}
+
+/// neovim doesn't emit the underline color that encodes a placement id, so
+/// placeholders of a placement with an explicit id must rebind as well.
+#[test]
+fn kitty_unicode_placeholder_rebinds_without_encoded_placement_id() {
+    let mut term = placeholder_tiles(3, 0, ",p=7");
+
+    term.print("\x1b_Ga=p,U=1,i=42,p=7,C=1,c=4,r=4\x1b\\");
+
+    assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 0.25);
+}
+
+/// Replacing a placement must reach placeholders that have scrolled away.
+#[test]
+fn kitty_unicode_placeholder_in_scrollback_rebinds_to_replaced_placement() {
+    let mut term = placeholder_tiles(3, 10, "");
+    term.print("\x1b[39m\r\n\n\n\n");
+    assert_eq!(term.screen().scrollback_rows() > 3, true);
+
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=4,r=4\x1b\\");
+
+    assert_eq!(tile_left(&term.screen().all_lines()[0], 1), 0.25);
+}
+
+/// A tile that no longer falls within the replaced grid shows nothing.
+#[test]
+fn kitty_unicode_placeholder_outside_replaced_placement_is_detached() {
+    let mut term = placeholder_tiles(3, 0, "");
+
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=1,r=2\x1b\\");
+
+    let lines = term.screen().visible_lines();
+    let cells: Vec<_> = lines[0].visible_cells().collect();
+    assert_eq!(cells[0].attrs().images().is_some(), true);
+    assert_eq!(cells[1].attrs().images().is_none(), true);
+}
+
 /// A 2x2 RGBA image, base64 encoded.
 const TINY_RGBA_BASE64: &str = "AQID/wQFBv8HCAn/CgsM/w==";
 

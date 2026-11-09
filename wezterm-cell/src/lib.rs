@@ -394,12 +394,17 @@ impl CellAttributes {
     /// Point every attachment of the given kitty image id at new data.
     /// Returns true if any attachment was changed.
     pub fn replace_image_data(&mut self, image_id: u32, data: &Arc<ImageData>) -> bool {
-        match self.fat.as_mut() {
-            Some(fat) => fat.image.iter_mut().fold(false, |replaced, im| {
-                im.replace_data_for_image_id(image_id, data) || replaced
-            }),
-            None => false,
-        }
+        self.images_mut().fold(false, |replaced, im| {
+            im.replace_data_for_image_id(image_id, data) || replaced
+        })
+    }
+
+    /// The attached images, for adjusting in place. Changing their z-index
+    /// must not change their relative order.
+    pub fn images_mut(&mut self) -> impl Iterator<Item = &mut ImageCell> + '_ {
+        self.fat
+            .iter_mut()
+            .flat_map(|fat| fat.image.iter_mut().map(|im| &mut **im))
     }
 
     /// Add an image attachement, preserving any existing attachments.
