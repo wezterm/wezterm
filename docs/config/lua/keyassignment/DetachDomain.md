@@ -37,4 +37,10 @@ config.keys = {
 }
 ```
 
+If the detached domain held the last remaining tabs and
+[last_tab_close_behavior](../config/last_tab_close_behavior.md) is set to
+`"SpawnNewTab"`, the window is kept open with a new tab. That tab is never
+spawned into the detached domain; see
+[last_tab_close_spawn_domain](../config/last_tab_close_spawn_domain.md).
+
 See also: [AttachDomain](AttachDomain.md)
