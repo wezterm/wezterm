@@ -1,4 +1,5 @@
 use crate::pane::CloseReason;
+use crate::tab::ClosedPaneContext;
 use crate::{Mux, MuxNotification, Tab, TabId};
 use config::GuiPosition;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ pub struct Window {
     workspace: String,
     title: String,
     initial_position: Option<GuiPosition>,
+    last_closed_pane: Option<ClosedPaneContext>,
 }
 
 impl Window {
@@ -27,6 +29,7 @@ impl Window {
             title: String::new(),
             workspace: workspace.unwrap_or_else(|| Mux::get().active_workspace()),
             initial_position,
+            last_closed_pane: None,
         }
     }
 
@@ -89,6 +92,7 @@ impl Window {
     pub fn insert_tab_at_idx(&mut self, index: usize, tab: &Arc<Tab>) {
         self.assert_tab_isnt_already_in_window(tab);
         self.tabs.insert(index, Arc::clone(tab));
+        self.last_closed_pane = None;
         self.invalidate();
     }
 
@@ -96,6 +100,7 @@ impl Window {
     pub fn push_tab(&mut self, tab: &Arc<Tab>) {
         self.assert_tab_isnt_already_in_window(tab);
         self.tabs.push(Arc::clone(tab));
+        self.last_closed_pane = None;
         self.invalidate();
     }
 
@@ -181,8 +186,15 @@ impl Window {
             }
         }
         let tab = self.tabs.remove(idx);
+        if self.tabs.is_empty() {
+            self.last_closed_pane = tab.closing_pane_context();
+        }
         self.fixup_active_tab_after_removal(active);
         tab
+    }
+
+    pub fn last_closed_pane(&self) -> Option<&ClosedPaneContext> {
+        self.last_closed_pane.as_ref()
     }
 
     /// Return currently active tab.
