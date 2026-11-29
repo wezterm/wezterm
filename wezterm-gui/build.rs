@@ -14,12 +14,11 @@ fn profile_output_dir() -> std::path::PathBuf {
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     out_dir
         .ancestors()
-        .skip(1)
         .find(|dir| dir.file_name().map_or(false, |name| name == "build"))
         .and_then(|build| build.parent())
         .unwrap_or_else(|| {
             panic!(
-                "OUT_DIR {} is not inside a build directory: <profile>/build/.../out",
+                "OUT_DIR {} is not inside a build directory, expected `<profile>/build/.../out`",
                 out_dir.display()
             )
         })
