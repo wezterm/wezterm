@@ -70,9 +70,9 @@ fn palette_background(config: &ConfigHandle) -> RgbaColor {
 unsafe fn window_background_color(config: &ConfigHandle) -> id {
     let clear_color = cocoa::appkit::NSColor::clearColor(nil);
     if config.window_background_opacity >= 1.0 {
-        // The terminal's own background: the title bar shows the window's background
-        // through it where macOS draws it translucent, and a clear one showed the
-        // desktop there instead.
+        // Use the terminal's background color.
+        // macOS draws the title bar translucent over the window background,
+        // so a clear background let the desktop show through it.
         let color = palette_background(config);
         msg_send![class!(NSColor),
             colorWithSRGBRed: color.0 as CGFloat
