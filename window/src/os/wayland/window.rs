@@ -284,8 +284,9 @@ impl WaylandWindow {
         }
 
         window.set_min_size(Some((32, 32)));
-        // The window geometry is the frame with the surface inside it: location() is the
-        // frame's top left corner relative to the surface, and add_borders its size.
+        // The window geometry includes the frame.
+        // location() is the frame's top left corner, relative to the surface.
+        // add_borders() gives its size.
         let (x, y) = window_frame.location();
         let surface_width = dimensions.pixels_to_surface(dimensions.pixel_width as i32);
         let surface_height = dimensions.pixels_to_surface(dimensions.pixel_height as i32);
@@ -871,8 +872,9 @@ impl WaylandWindowInner {
             self.window_frame
                 .update_wm_capabilities(window_config.capabilities);
             if let (Some(width), Some(height)) = window_config.new_size {
-                // The surface gets what the frame leaves of the suggested window geometry
-                // (all of it when the frame is hidden, or the window is fullscreen).
+                // The suggested size includes the frame; take it off.
+                // (Nothing is taken off when the frame is hidden
+                // or the window is fullscreen.)
                 let (width, height) = self.window_frame.subtract_borders(width, height);
                 pending.configure.replace((
                     width.map_or(1, NonZeroU32::get),
@@ -1414,9 +1416,9 @@ impl WaylandState {
                 }
             }
             WaylandWindowEvent::Request(configure) => {
-                // A size the compositor suggests is that of the window geometry, which
-                // includes the frame when we draw one. dispatch_pending_event takes the
-                // frame off, once it has shown or hidden the frame for this configure.
+                // The suggested size includes the frame, if we draw one.
+                // dispatch_pending_event takes the frame off, after it has
+                // shown or hidden the frame for this configure.
                 let first = pending_event
                     .window_configure
                     .replace(configure.clone())

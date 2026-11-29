@@ -37,11 +37,10 @@ impl PointerHandler for WaylandState {
                 *self.last_serial.borrow_mut() = serial;
                 pstate.serial = serial;
             }
-            // Each event goes to the surface the compositor delivered it on. A
-            // remembered "active" surface is not that: the keyboard entering the
-            // window when a click on its title bar focuses it would make a press on
-            // the frame the terminal's, at the frame's coordinates, which are the
-            // tab bar's.
+            // Send each event to the surface it arrived on.
+            // Don't use a remembered "active" surface: clicking the title bar
+            // of an unfocused window moves keyboard focus to the terminal,
+            // and the press on the frame would then go to the tab bar.
             if let Some(pending) = self.surface_to_pending.get(&evt.surface.id()) {
                 let mut pending = pending.lock().unwrap();
                 if pending.queue(evt) {
@@ -200,8 +199,9 @@ impl WaylandState {
         let windows = self.windows.borrow();
 
         for evt in events {
-            // Only a frame part's surface has the window's as its parent: events on
-            // the window's own surface are the terminal's, and pointer_frame queued them.
+            // Only frame surfaces have a parent surface.
+            // Events on the window's own surface are the terminal's;
+            // pointer_frame already queued them.
             let (x, y) = evt.position;
             let parent_surface = match evt.surface.data::<SurfaceData>() {
                 Some(data) => match data.parent_surface() {
@@ -216,8 +216,8 @@ impl WaylandState {
 
             match evt.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                    // The frame names the cursor for the part under the pointer:
-                    // a resize arrow on a border, so the edge shows it can be dragged.
+                    // Show the cursor the frame asks for,
+                    // e.g. a resize arrow on a border.
                     if let Some(cursor) = inner.window_frame.click_point_moved(
                         Duration::ZERO,
                         &evt.surface.id(),
