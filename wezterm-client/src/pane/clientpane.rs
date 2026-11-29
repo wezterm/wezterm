@@ -53,15 +53,19 @@ pub struct ClientPane {
     resizes: Arc<Mutex<Resizes>>,
 }
 
-/// The sizes this client asks the server to give a pane. They are sent one at a
-/// time, the next only once the server has applied the last, and only the most
-/// recent size waits to be sent: requests sent together could be applied in any
-/// order, and an earlier size could be the one the pane is left at.
+/// The sizes this client asks the server to give a pane.
+///
+/// Only one request is in flight at a time.
+/// The next is sent once the server has applied the last,
+/// and only the most recent size waits to be sent.
+/// Otherwise requests could be applied out of order,
+/// leaving the pane at an older size.
 struct Resizes {
     /// The size most recently asked for.
     wanted: TerminalSize,
-    /// The size the server last applied at our request; None once the server
-    /// reports another size, which a request must then put right.
+    /// The size the server last applied at our request.
+    /// None once the server reports another size;
+    /// the next request must then fix it.
     applied: Option<TerminalSize>,
     in_flight: bool,
 }
@@ -469,10 +473,11 @@ impl Pane for ClientPane {
         drop(inner);
         drop(render);
 
-        // The dimensions above follow the server's, which lag behind our requests
-        // while one is in flight; then only a new size has anything to send.
-        // Otherwise a server whose pane is another size (another client resized
-        // it) is told ours again.
+        // The dimensions above follow the server's,
+        // which lag behind our requests while one is in flight.
+        // In that case, only send if the size is new.
+        // Otherwise, if the server has the pane at another size
+        // (another client resized it), send ours again.
         let mut resizes = self.resizes.lock();
         if resizes.wanted == size && (resizes.in_flight || !server_differs) {
             return Ok(());

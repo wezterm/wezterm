@@ -805,12 +805,12 @@ impl TabInner {
         }
         self.pane.replace(cursor.tree());
         self.zoomed = zoomed;
-        // The tree, its split sizes and the size are the server's, and the panes
-        // learn their sizes from the server's updates. Resizing them here would
-        // ask the server for the size it just reported, undoing any resize asked
-        // for since: while a window is resized, each size the server applies
-        // would be sent back to it, and the panes would bounce between sizes,
-        // ending at a stale one.
+        // Don't resize the panes here.
+        // The tree, split sizes and tab size come from the server,
+        // and the panes get their sizes from the server's updates.
+        // Resizing them would send the server's size back to it,
+        // undoing any newer resize: during a window resize the panes
+        // would bounce between sizes and could end at a stale one.
         self.size = size;
         Mux::try_get().map(|mux| mux.notify(MuxNotification::TabResized(self.id)));
 
