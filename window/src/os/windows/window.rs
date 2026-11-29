@@ -161,8 +161,8 @@ fn adjust_client_to_window_dimensions(
     (rect_width(&rect), rect_height(&rect))
 }
 
-/// The size of the work area, the monitor less the taskbar, of the
-/// monitor that `hwnd` is on, or is nearest to.
+/// The size of the work area (the monitor minus the taskbar)
+/// of the monitor that `hwnd` is on, or nearest to.
 fn work_area_size(hwnd: HWND) -> anyhow::Result<(i32, i32)> {
     unsafe {
         let mut mi: MONITORINFO = std::mem::zeroed();
@@ -278,9 +278,9 @@ impl WindowInner {
         Ok(gl_state)
     }
 
-    /// Resize the client area to `width` x `height` pixels, at most the
-    /// size of the work area (the monitor less the taskbar) of the
-    /// monitor the window is on.
+    /// Resize the client area to `width` x `height` pixels.
+    /// The size is limited to the work area (the monitor minus the
+    /// taskbar) of the window's monitor.
     fn set_inner_size(&self, width: usize, height: usize) {
         let hwnd = self.hwnd;
         let decorations = self.config.window_decorations;
@@ -288,7 +288,7 @@ impl WindowInner {
             log::trace!("set_inner_size called with {width}x{height}");
             let frame_dpi = unsafe { GetDpiForWindow(hwnd.0) };
             let style = decorations_to_style(decorations);
-            // The frame's own size: that of the window around an empty client area.
+            // The frame's size: the window size around an empty client area.
             let (frame_width, frame_height) =
                 adjust_client_to_window_dimensions(style, 0, 0, frame_dpi);
             let (work_width, work_height) = match work_area_size(hwnd.0) {
@@ -978,9 +978,9 @@ impl WindowOps for Window {
         });
     }
 
-    /// The client area's size in pixels. WezTerm keeps a window's size in
-    /// pixels when it moves to a monitor of another DPI: it does not
-    /// resize it for WM_DPICHANGED.
+    /// The client area's size in pixels.
+    /// WezTerm keeps a window's pixel size when it moves to a monitor
+    /// with another DPI: it does not resize it for WM_DPICHANGED.
     fn get_content_size(&self) -> Future<ContentSize> {
         Connection::with_window_inner(self.0, |inner| {
             let mut rect = RECT {
@@ -1020,8 +1020,8 @@ impl WindowOps for Window {
         });
     }
 
-    /// The client area's top left on the screen, the point
-    /// set_window_position moves there.
+    /// The client area's top left on the screen.
+    /// This is the point that set_window_position moves.
     fn get_window_position(&self) -> Future<Option<ScreenPoint>> {
         Connection::with_window_inner(self.0, |inner| {
             Ok(Some(client_to_screen(inner.hwnd.0, Point::new(0, 0))))

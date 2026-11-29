@@ -30,11 +30,13 @@ impl GuiWin {
         }
     }
 
-    /// Apply `change` to the window from the TermWindow's queue, after the
-    /// changes requested before it. set_inner_size and set_font_scale take
-    /// that queue, so the window's size, zoom, position and state change in
-    /// the order Lua asks for them, rather than a move or a maximize
-    /// overtaking a resize asked for first.
+    /// Apply `change` to the window through the TermWindow's queue,
+    /// after any changes requested before it.
+    ///
+    /// set_inner_size and set_font_scale use the same queue.
+    /// So size, zoom, position and state changes apply in the order Lua
+    /// requested them.
+    /// Otherwise a move or maximize could overtake an earlier resize.
     fn in_order(&self, change: impl FnOnce(&::window::Window) + Send + Sync + 'static) {
         self.window
             .notify(TermWindowNotif::Apply(Box::new(move |term_window| {

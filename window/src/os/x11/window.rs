@@ -1549,8 +1549,8 @@ impl XWindow {
 
         {
             let mut inner = window.lock().unwrap();
-            // The size hints carry the window's gravity, which the window
-            // manager must have before it places the window.
+            // The size hints carry the window's gravity.
+            // The window manager needs it before it places the window.
             inner.set_resize_increments(ResizeIncrement::disabled())?;
             inner.adjust_decorations(config.window_decorations)?;
         }
@@ -1781,8 +1781,9 @@ impl XWindowInner {
         }
 
         // We ask the window manager to move the window for us so that
-        // we don't have to deal with adjusting for the frame size. The
-        // request's static gravity is the window's own (set_resize_increments).
+        // we don't have to deal with adjusting for the frame size.
+        // The request uses static gravity, as the window itself declares
+        // (see set_resize_increments).
         // Note that neither this technique or the configure_window
         // approach below will successfully move a window running
         // under the crostini environment on a chromebook :-(
@@ -1811,8 +1812,8 @@ impl XWindowInner {
         });
     }
 
-    /// Resize the window to `width` x `height` pixels, at most the size
-    /// of the screen it is on.
+    /// Resize the window to `width` x `height` pixels,
+    /// limited to the size of its screen.
     fn set_inner_size(&mut self, width: usize, height: usize) {
         let (screen_width, screen_height) = match self.screen_size() {
             Ok(size) => size,
@@ -1843,10 +1844,14 @@ impl XWindowInner {
         self.outstanding_configure_requests += 1;
     }
 
-    /// The size of the screen the window is on: the RandR output it
-    /// overlaps most, the main one when it overlaps none, or the whole X
-    /// screen when the server has no RandR. X11 tells a window nothing
-    /// of the panels on a screen, so the size is the whole screen's.
+    /// The size of the screen the window is on:
+    ///
+    /// - the RandR output it overlaps most,
+    /// - or the main output if it overlaps none,
+    /// - or the whole X screen if the server has no RandR.
+    ///
+    /// X11 does not tell a window about panels on a screen,
+    /// so this is the whole screen's size.
     fn screen_size(&self) -> anyhow::Result<(usize, usize)> {
         let conn = self.conn();
         if !conn.has_randr {
@@ -1882,10 +1887,11 @@ impl XWindowInner {
         Ok((screen.rect.width() as usize, screen.rect.height() as usize))
     }
 
-    /// Where the client area's top left pixel is on the root window. That is
-    /// the point set_window_position moves it to: its request uses static
-    /// gravity, which places the client area itself rather than the frame the
-    /// window manager wraps around it.
+    /// Where the client area's top left pixel is on the root window.
+    ///
+    /// This is the point set_window_position moves.
+    /// Its request uses static gravity, which places the client area itself,
+    /// not the frame the window manager wraps around it.
     fn get_window_position(&self) -> anyhow::Result<ScreenPoint> {
         let conn = self.conn();
         let coords = conn
@@ -1976,16 +1982,20 @@ impl XWindowInner {
             });
     }
 
-    /// Set WM_NORMAL_HINTS: the resize increments, and the window's gravity.
+    /// Set WM_NORMAL_HINTS: the resize increments and the window's gravity.
     ///
-    /// The gravity is static, the meaning set_window_position gives a
-    /// position: where the client area goes, not the frame the window
-    /// manager wraps around it. The window manager reads the window's
-    /// position by the window's gravity whenever it configures it, so a
-    /// window moved with static gravity but declaring another is placed by
-    /// its frame the next time it is resized or restored from maximized:
-    /// openbox does so. new_window sets these hints before mapping the
-    /// window, and every later call keeps the gravity.
+    /// The gravity is static. That matches set_window_position:
+    /// a position is where the client area goes, not the frame
+    /// the window manager wraps around it.
+    ///
+    /// The window manager reads the position using the window's gravity
+    /// each time it configures the window.
+    /// If a window is moved with static gravity but declares another,
+    /// it is placed by its frame on the next resize or unmaximize.
+    /// Openbox does this.
+    ///
+    /// new_window sets these hints before mapping the window,
+    /// and every later call keeps the gravity.
     fn set_resize_increments(&mut self, incr: ResizeIncrement) -> anyhow::Result<()> {
         use xcb_util::*;
         let hints = xcb_size_hints_t {

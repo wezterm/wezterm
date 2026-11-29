@@ -65,9 +65,9 @@ pub type Size = euclid::Size2D<isize, PixelUnit>;
 pub type SizeF = euclid::Size2D<f32, PixelUnit>;
 pub type ScreenRect = euclid::Rect<isize, ScreenPixelUnit>;
 
-/// The unit of a window's content size as the windowing system keeps it
-/// while the window moves between screens of different scales; see
-/// [WindowOps::get_content_size].
+/// A window's content size, in the units the windowing system keeps
+/// when the window moves between screens of different scales.
+/// See [WindowOps::get_content_size].
 pub struct ContentUnit;
 pub type ContentSize = euclid::Size2D<f64, ContentUnit>;
 
@@ -278,25 +278,30 @@ pub trait WindowOps {
     /// Change the titlebar text for the window
     fn set_title(&self, title: &str);
 
-    /// Resize the inner or client area of the window, in pixels at the
-    /// scale of the screen the window is on, at most the size of the
-    /// visible area of that screen.
+    /// Resize the inner or client area of the window.
+    /// The size is in pixels at the scale of the window's screen.
+    /// It is limited to the visible area of that screen.
     fn set_inner_size(&self, width: usize, height: usize);
 
-    /// The size of the inner or client area in the units the windowing
-    /// system keeps it in while the window moves between screens of
-    /// different scales: points on macOS, the surface's logical pixels
-    /// on Wayland, and pixels on X11 and Windows, where a window keeps
-    /// its size in pixels when it moves (on Windows, WezTerm does not
-    /// resize its windows for a screen's DPI). Unlike a size in pixels,
-    /// it gives a window the same size on every screen.
+    /// The size of the inner or client area, in the units the windowing
+    /// system keeps when the window moves between screens of different
+    /// scales:
+    ///
+    /// - macOS: points.
+    /// - Wayland: the surface's logical pixels.
+    /// - X11 and Windows: pixels. A window keeps its pixel size when it
+    ///   moves (on Windows, WezTerm does not resize windows for DPI).
+    ///
+    /// Unlike a size in pixels, it means the same size on every screen.
     fn get_content_size(&self) -> Future<ContentSize>;
 
-    /// Resize the inner or client area to `size`, in the units that
-    /// get_content_size reports, at most the size of the visible area
-    /// of the screen the window is on when the resize applies. The top
-    /// left of the area stays where it is, which is where
-    /// set_window_position puts it.
+    /// Resize the inner or client area to `size`,
+    /// in the units that get_content_size reports.
+    ///
+    /// The size is limited to the visible area of the window's screen
+    /// at the time the resize applies.
+    /// The top left of the area stays put
+    /// (that is the point set_window_position sets).
     fn set_content_size(&self, size: ContentSize);
 
     /// Use for windows snap layouts
@@ -324,13 +329,14 @@ pub trait WindowOps {
     /// windows to move themselves (not Wayland).
     fn set_window_position(&self, _coords: ScreenPoint) {}
 
-    /// The location of the window on the screen: the top left
-    /// pixel of the client area, in the coordinates that
-    /// set_window_position takes, so that moving a window to
-    /// the position it reported leaves it where it is.
+    /// The window's location on the screen.
     ///
-    /// Resolves to None where the windowing system does not
-    /// tell windows where they are (Wayland).
+    /// This is the top left pixel of the client area,
+    /// in the coordinates that set_window_position takes.
+    /// So moving a window to the reported position leaves it in place.
+    ///
+    /// Resolves to None on Wayland,
+    /// which does not tell windows where they are.
     fn get_window_position(&self) -> Future<Option<ScreenPoint>>;
 
     /// inform the windowing system of the current textual

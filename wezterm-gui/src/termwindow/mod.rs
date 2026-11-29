@@ -126,8 +126,9 @@ pub enum TermWindowNotif {
     SetLeftStatus(String),
     SetRightStatus(String),
     GetDimensions(Sender<(Dimensions, WindowState)>),
-    /// The window's font scale: 1.0 at the configured font_size, and
-    /// changed by IncreaseFontSize, DecreaseFontSize and ResetFontSize.
+    /// The window's font scale.
+    /// 1.0 is the configured font_size.
+    /// IncreaseFontSize, DecreaseFontSize and ResetFontSize change it.
     GetFontScale(Sender<f64>),
     SetFontScale(f64),
     GetSelectionForPane {
@@ -383,9 +384,8 @@ pub struct TermWindow {
     pub window_state: WindowState,
     pub resizes_pending: usize,
     is_repaint_pending: bool,
-    /// The size, in pixels, at which painting was last refused because
-    /// the renderer cannot draw a window that large; see
-    /// too_large_to_paint.
+    /// The last window size, in pixels, that was too large to paint.
+    /// See too_large_to_paint.
     refused_paint_size: Option<(usize, usize)>,
     pending_scale_changes: LinkedList<resize::ScaleChange>,
     /// Terminal dimensions
@@ -1076,11 +1076,14 @@ impl TermWindow {
         }
     }
 
-    /// Whether the window is larger than the renderer can draw, which is
-    /// at most `max` pixels: the GPU's largest viewport with OpenGL, or
-    /// its largest texture with WebGPU. Both renderers refuse a larger
-    /// window with a panic, so such a window is not painted, and the
-    /// error is logged once for each size refused.
+    /// Whether the window is larger than the renderer can draw.
+    ///
+    /// `max` is the largest size in pixels:
+    /// the GPU's largest viewport with OpenGL,
+    /// or its largest texture with WebGPU.
+    /// Both renderers panic on a larger window.
+    /// So such a window is not painted,
+    /// and an error is logged once per size.
     fn too_large_to_paint(&mut self, max: (u32, u32)) -> bool {
         let size = (self.dimensions.pixel_width, self.dimensions.pixel_height);
         if size.0 <= max.0 as usize && size.1 <= max.1 as usize {
@@ -1225,8 +1228,8 @@ impl TermWindow {
                     .context("send GetFontScale response")?;
             }
             TermWindowNotif::SetFontScale(scale) => {
-                // Queued with the key assignments' changes, so it applies
-                // after a resize in progress, as theirs do.
+                // Use the same queue as the key assignments,
+                // so this applies after any resize in progress.
                 self.pending_scale_changes
                     .push_back(resize::ScaleChange::Absolute(scale));
                 self.apply_pending_scale_changes();

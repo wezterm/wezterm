@@ -446,9 +446,10 @@ fn set_window_position(window: *mut Object, coords: ScreenPoint) {
     }
 }
 
-/// The top left of the content area, the point set_window_position moves
-/// there. macOS measures the screen from its bottom left, so the content
-/// area's top is its origin plus its height.
+/// The top left of the content area.
+/// This is the point that set_window_position moves.
+/// macOS measures the screen from its bottom left,
+/// so the top of the content area is its origin plus its height.
 fn get_window_position(window: *mut Object) -> ScreenPoint {
     unsafe {
         let frame = NSWindow::frame(window);
@@ -843,8 +844,9 @@ impl WindowOps for Window {
         })
     }
 
-    /// The content view's size in points, which AppKit keeps while the
-    /// window moves between screens of different backing scales.
+    /// The content view's size in points.
+    /// AppKit keeps this size when the window moves between screens
+    /// of different backing scales.
     fn get_content_size(&self) -> Future<ContentSize> {
         Connection::with_window_inner(self.id, |inner| {
             let frame = unsafe { NSView::frame(*inner.view as *mut _) };
@@ -1381,9 +1383,9 @@ impl WindowInner {
         }
     }
 
-    /// Resize the content area to `size` points. setContentSize_ keeps
-    /// the frame's origin, its bottom left, so the top left is put back
-    /// where it was.
+    /// Resize the content area to `size` points.
+    /// setContentSize_ keeps the frame's origin, which is its bottom left,
+    /// so we move the top left back to where it was.
     fn set_content_size(&mut self, size: ContentSize) {
         unsafe {
             let frame = NSWindow::frame(*self.window);
@@ -1397,11 +1399,12 @@ impl WindowInner {
         }
     }
 
-    /// `size`, in points, made to fit the largest content area whose
-    /// window fits in the visible area (the screen less the menu bar and
-    /// the Dock) of the window's screen, as AppKit limits a resize by
-    /// the user. A window on no screen, being entirely off every screen,
-    /// fits the main screen, where AppKit puts new windows.
+    /// Limit `size`, in points, so the window fits in the visible area
+    /// of its screen (the screen minus the menu bar and the Dock).
+    /// AppKit limits a resize by the user the same way.
+    ///
+    /// A window that is entirely off every screen is fitted to the
+    /// main screen, where AppKit puts new windows.
     fn fit_content_size(&self, size: NSSize) -> NSSize {
         unsafe {
             let mut screen: id = msg_send![*self.window, screen];

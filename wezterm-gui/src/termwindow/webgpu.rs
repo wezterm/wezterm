@@ -527,8 +527,8 @@ impl WebGpuState {
         })
     }
 
-    /// The largest width or height of a surface the GPU can draw: that
-    /// of its largest texture.
+    /// The largest surface width or height the GPU can draw.
+    /// This is the size of its largest texture.
     pub fn max_surface_dimension(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }
@@ -556,9 +556,9 @@ impl WebGpuState {
         let max = self.max_surface_dimension();
         if dims.pixel_width > max as usize || dims.pixel_height > max as usize {
             // Configuring a surface larger than the GPU can draw panics.
-            // The window is not painted at this size either (see
-            // TermWindow::too_large_to_paint, which logs it), so the
-            // surface keeps its size until the window has one it can draw.
+            // The window is not painted at this size anyway
+            // (see TermWindow::too_large_to_paint, which logs it).
+            // Keep the old surface size until the window size is drawable.
             return;
         }
         *self.dimensions.borrow_mut() = dims;

@@ -459,8 +459,8 @@ impl WindowOps for WaylandWindow {
         });
     }
 
-    /// Wayland gives a window no position: the compositor places it, and
-    /// tells the application nothing of where.
+    /// Wayland gives a window no position.
+    /// The compositor places it and does not tell the application where.
     fn get_window_position(&self) -> Future<Option<ScreenPoint>> {
         Future::ok(None)
     }
@@ -607,8 +607,8 @@ pub struct WaylandWindowInner {
     dimensions: Dimensions,
     resize_increments: Option<ResizeIncrement>,
     /// The size, in surface coordinates, that the compositor last
-    /// suggested a window fit in (xdg_toplevel configure_bounds): the
-    /// visible area of the window's output, where it says.
+    /// suggested the window fit in (xdg_toplevel configure_bounds).
+    /// This is the visible area of the window's output, if it says.
     suggested_bounds: Option<(u32, u32)>,
     window_state: WindowState,
     last_mouse_coords: Point,
@@ -1098,8 +1098,8 @@ impl WaylandWindowInner {
     }
 
     fn set_inner_size(&mut self, width: usize, height: usize) {
-        // A size beyond i32 is beyond every output; fit_surface_size
-        // brings it within the window's.
+        // A size beyond i32 is larger than any output.
+        // fit_surface_size brings it within the window's output.
         let pixel_width = width.min(i32::MAX as usize) as i32;
         let pixel_height = height.min(i32::MAX as usize) as i32;
         self.set_surface_size(
@@ -1108,9 +1108,9 @@ impl WaylandWindowInner {
         );
     }
 
-    /// The surface's size in its own coordinates, the logical pixels
-    /// that the compositor keeps while the window moves between outputs
-    /// of different scales.
+    /// The surface's size in its own coordinates (logical pixels).
+    /// The compositor keeps this size when the window moves between
+    /// outputs of different scales.
     fn content_size(&self) -> ContentSize {
         let factor = self.get_dpi_factor();
         ContentSize::new(
@@ -1119,11 +1119,13 @@ impl WaylandWindowInner {
         )
     }
 
-    /// `width` x `height` in surface coordinates, at most the bounds the
-    /// compositor suggested less the frame WezTerm draws around the
-    /// surface. A compositor that suggests no bounds (one whose
-    /// xdg-shell is older than version 4, or that does not know them)
-    /// says nothing of the output's size, so the size stays as asked.
+    /// Limit `width` x `height`, in surface coordinates, to the bounds
+    /// the compositor suggested, minus the frame WezTerm draws around
+    /// the surface.
+    ///
+    /// Some compositors suggest no bounds (xdg-shell older than
+    /// version 4, or they do not know them).
+    /// Then the output size is unknown and the size is kept as asked.
     fn fit_surface_size(&self, width: u32, height: u32) -> (u32, u32) {
         let (bound_width, bound_height) = match self
             .suggested_bounds
