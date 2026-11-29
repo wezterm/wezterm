@@ -108,9 +108,12 @@ fn encode_raw<W: std::io::Write>(
     Ok(buffer.len())
 }
 
-/// The size of the frame at the start of `buffer`, its length prefix
-/// included, once the prefix is in `buffer` whole; the frame itself may not
-/// be. See encode_raw() for the frame format.
+/// Returns the size of the frame at the start of `buffer`,
+/// including its length prefix.
+///
+/// Returns `None` until the whole prefix is in `buffer`.
+/// The rest of the frame does not need to be there yet.
+/// See encode_raw() for the frame format.
 fn frame_len(buffer: &[u8]) -> anyhow::Result<Option<usize>> {
     let mut prefix = buffer;
     match leb128::read::unsigned(&mut prefix) {
@@ -1007,13 +1010,13 @@ mod test {
         assert_eq!(frame_len(&encoded[..1]).unwrap(), Some(encoded.len()));
         assert_eq!(frame_len(&[]).unwrap(), None);
 
-        // A length that takes two bytes, the first alone saying nothing yet.
+        // A two-byte length: the first byte alone is not enough.
         let mut big = Vec::new();
         encode_raw(0x42, 1, &[b'a'; 300], false, &mut big).unwrap();
         assert_eq!(frame_len(&big[..1]).unwrap(), None);
         assert_eq!(frame_len(&big[..2]).unwrap(), Some(big.len()));
 
-        // A length longer than 64 bits, whole: its last byte ends it.
+        // A complete length that is longer than 64 bits.
         let mut overlong = vec![0xff; 10];
         overlong.push(0x7f);
         assert!(frame_len(&overlong).unwrap_err().is::<CorruptResponse>());

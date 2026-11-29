@@ -1,14 +1,15 @@
 //! One end of a multiplexer protocol connection, reading and writing at once.
 //!
-//! Each end of a connection sends whenever it likes: a client sends requests
-//! while replies are on their way to it, and a server sends replies and pane
-//! changes while requests are on their way to it. An end that stops reading
-//! while it waits to write deadlocks with a peer doing the same, once both
-//! have more to send than the socket holds: so a `Connection` writes what is
-//! queued while it reads, and reads while it writes.
+//! Both ends can send at any time:
+//! - the client sends requests while replies are on their way;
+//! - the server sends replies and pane changes while requests arrive.
 //!
-//! A peer that takes nothing of what is waiting for it for the connection's
-//! stall limit is taken to be gone: the connection fails with [`Stalled`].
+//! If an end stops reading while it waits to write, and the peer does too,
+//! they deadlock once both have more to send than the socket holds.
+//! So a `Connection` keeps reading while it writes.
+//!
+//! If the peer takes nothing for the stall limit, it is considered gone
+//! and the connection fails with [`Stalled`].
 
 use crate::{frame_len, DecodedPdu, Pdu};
 use anyhow::Context as _;
@@ -19,15 +20,15 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-/// How long an end of a connection waits on a peer that takes nothing it
-/// sends before it gives the peer up.
+/// How long to wait for a peer that takes none of our data
+/// before giving up on it.
 pub const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// How much a connection reads at a time.
 const READ_SIZE: usize = 64 * 1024;
 
-/// Written bytes are dropped from the front of what is queued once there
-/// are this many of them.
+/// Once this many bytes have been written,
+/// drop them from the front of the queue.
 const COMPACT_AT: usize = 1024 * 1024;
 
 /// The peer took none of the bytes waiting for it for the stall limit.
@@ -87,13 +88,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.outgoing.len() - self.written
     }
 
-    /// Write what is queued, as far as the peer takes it, until the peer
-    /// sends a PDU, everything queued is written, or `other` completes. A
-    /// PDU the peer sent is handed over before `other` is looked at.
+    /// Writes what is queued, as fast as the peer takes it, until one of:
+    /// - the peer sends a PDU;
+    /// - everything queued is written;
+    /// - `other` completes.
     ///
-    /// Fails when the peer closes the connection (an `UnexpectedEof`
-    /// `std::io::Error`), when reading or writing fails, and with
-    /// [`Stalled`] when the peer takes nothing for the stall limit.
+    /// A PDU from the peer is returned before `other` is checked.
+    ///
+    /// Fails:
+    /// - when the peer closes the connection (an `UnexpectedEof` `std::io::Error`);
+    /// - when reading or writing fails;
+    /// - with [`Stalled`] when the peer takes nothing for the stall limit.
     pub async fn next<F: Future>(&mut self, other: F) -> anyhow::Result<Event<F::Output>> {
         smol::pin!(other);
         let had_pending = self.pending() > 0;
@@ -243,8 +248,8 @@ mod test {
         Pdu::WriteToPane(WriteToPane { pane_id: 0, data })
     }
 
-    /// Both ends queue far more than the socket holds and then wait for
-    /// what the other sent: each must read while it writes.
+    /// Both ends queue far more than the socket holds, then wait for
+    /// the other's data. Each must read while it writes.
     #[test]
     fn both_ends_sending_more_than_the_socket_holds_each_get_it_all() {
         const EACH: u64 = 32;
@@ -354,8 +359,9 @@ mod test {
             conn.send(&big(serial), serial).unwrap();
         }
         let queued = conn.pending();
-        // The peer reads slowly: a little at a time, never pausing as long
-        // as the limit, for several times the limit in all.
+        // The peer reads slowly, a little at a time.
+        // Each pause is shorter than the limit,
+        // but the whole read takes several times the limit.
         let reader = std::thread::spawn(move || {
             let mut a = a;
             let mut buf = vec![0u8; 64 * 1024];

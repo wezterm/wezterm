@@ -17,19 +17,21 @@ pub trait AsRawDesc: std::os::windows::io::AsRawSocket + std::os::windows::io::A
 impl AsRawDesc for UnixStream {}
 impl AsRawDesc for AsyncSslStream {}
 
-/// What waits to be sent to one client: replies and notifications in the
-/// order they came, and the panes whose changes it has not been sent yet,
-/// each once however often it changed. A pane's changes are worked out only
-/// when the client has taken everything sent before, so a client that reads
-/// slowly is sent the latest state, never a backlog, and one that stops
-/// reading costs nothing more.
+/// What is waiting to be sent to one client:
+/// - replies and notifications, in order;
+/// - the panes with unsent changes, each listed once however often it changed.
+///
+/// A pane's changes are computed only after the client has taken
+/// everything sent before.
+/// So a slow client gets the latest state, not a backlog,
+/// and a client that stops reading costs nothing more.
 #[derive(Default)]
 struct Outbox {
     pdus: VecDeque<DecodedPdu>,
     notifications: VecDeque<MuxNotification>,
     changed_panes: VecDeque<PaneId>,
     changed: HashSet<PaneId>,
-    /// The session has ended: nothing more is kept for it.
+    /// The session has ended; nothing more is queued.
     closed: bool,
 }
 
@@ -47,8 +49,8 @@ impl Outbox {
     }
 }
 
-/// An outbox shared with the mux and the session's replies, and the bell that
-/// tells the session something was put in it.
+/// An outbox shared by the mux and the session's replies,
+/// plus a bell that tells the session something was added.
 #[derive(Clone)]
 struct Mailbox {
     outbox: Arc<Mutex<Outbox>>,
@@ -56,8 +58,8 @@ struct Mailbox {
 }
 
 impl Mailbox {
-    /// Put something in the outbox with `f`; false, and nothing put, once
-    /// the session has ended.
+    /// Adds to the outbox with `f`.
+    /// Returns false, adding nothing, once the session has ended.
     fn put(&self, f: impl FnOnce(&mut Outbox)) -> bool {
         {
             let mut outbox = self.outbox.lock().unwrap();
@@ -66,7 +68,7 @@ impl Mailbox {
             }
             f(&mut outbox);
         }
-        // A full bell has been rung already.
+        // If the bell is full, it has already been rung.
         self.bell.try_send(()).ok();
         true
     }
@@ -92,8 +94,9 @@ where
     process_async(stream).await
 }
 
-/// Serve one client: read its requests while writing what waits for it,
-/// until it goes away, or takes nothing for `STALL_LIMIT` and is dropped.
+/// Serves one client, reading its requests while writing to it.
+/// Ends when the client goes away, or drops it if it takes nothing
+/// for `STALL_LIMIT`.
 pub async fn process_async<T>(stream: Async<T>) -> anyhow::Result<()>
 where
     T: 'static,
@@ -122,8 +125,8 @@ where
     }));
 
     {
-        // The session stays subscribed until it ends: its next notification
-        // after that unsubscribes it.
+        // The session stays subscribed until it ends.
+        // The next notification after that unsubscribes it.
         let mailbox = mailbox.clone();
         Mux::get().subscribe(move |n| {
             mailbox.put(|outbox| match n {
@@ -178,7 +181,7 @@ where
         if connection.pending() == 0 {
             let changed = mailbox.outbox.lock().unwrap().next_changed_pane();
             if let Some(pane_id) = changed {
-                // Its changes go into the outbox, to be sent next time round.
+                // Queue its changes to be sent on the next pass.
                 handler.push_pane_changes(pane_id)?;
                 continue;
             }
@@ -193,8 +196,8 @@ where
     }
 }
 
-/// The PDU that tells the client of `notification`, if one does; a pane's
-/// output and alerts go with the pane's next changes instead.
+/// The PDU for `notification`, if there is one.
+/// A pane's output and alerts are sent with its next changes instead.
 fn notification_pdu(
     notification: MuxNotification,
     handler: &mut SessionHandler,
@@ -275,8 +278,7 @@ fn notification_pdu(
     }
 }
 
-/// Whether `err` says the client closed its end, which is how a client
-/// leaves.
+/// Whether `err` means the client closed its end (a normal disconnect).
 fn client_went_away(err: &anyhow::Error) -> bool {
     err.chain()
         .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
@@ -328,9 +330,10 @@ mod test {
         assert_eq!(mailbox.outbox.lock().unwrap().next_changed_pane(), None);
     }
 
-    /// A client that writes all of its requests before it reads any reply,
-    /// far more of both than the socket holds either way, is read and
-    /// answered: the server reads while its replies wait to be written.
+    /// A client writes all its requests before reading any reply,
+    /// far more than the socket holds in either direction.
+    /// The server must still read and answer them all,
+    /// reading while its replies wait to be written.
     #[cfg(unix)]
     #[test]
     fn a_client_sending_while_its_replies_wait_is_read_and_answered() {

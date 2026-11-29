@@ -238,9 +238,8 @@ impl SessionHandler {
         )
     }
 
-    /// Send the client what changed in pane `pane_id` since it was last sent
-    /// the pane; nothing once the pane is gone, which the client is told of
-    /// on its own.
+    /// Sends the client what changed in pane `pane_id` since the last send.
+    /// Sends nothing if the pane is gone; the client is told that separately.
     pub(crate) fn push_pane_changes(&mut self, pane_id: PaneId) -> anyhow::Result<()> {
         let pane = match Mux::get().get_pane(pane_id) {
             Some(pane) => pane,
@@ -250,7 +249,7 @@ impl SessionHandler {
         maybe_push_pane_changes(&pane, self.to_write_tx.clone(), per_pane)
     }
 
-    /// The client as the log names it.
+    /// The client's name, as used in the log.
     pub(crate) fn client_name(&self) -> String {
         match &self.client_id {
             Some(id) => format!(

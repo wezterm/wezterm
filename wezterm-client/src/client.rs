@@ -371,13 +371,13 @@ async fn client_thread_async(
         map: HashMap::new(),
     };
 
-    // The connection reads what the server sends while it writes requests:
-    // a client that stopped reading while it wrote would deadlock with the
-    // server once both had more to send than the socket holds.
+    // Keep reading from the server while writing requests.
+    // Otherwise client and server deadlock once both have
+    // more to send than the socket holds.
     let mut connection = Connection::new(reconnectable.take_stream().unwrap(), STALL_LIMIT);
-    // Since when the client has waited on a reply and heard nothing at all
-    // from the server; a server silent for the stall limit while it owes a
-    // reply has stopped answering.
+    // When the client started waiting for a reply without hearing anything
+    // from the server. If this lasts for the stall limit, the server has
+    // stopped answering.
     let mut silent_since: Option<Instant> = None;
 
     loop {
@@ -466,7 +466,7 @@ async fn client_thread_async(
                     promises.fail_all(&reason);
                     anyhow::bail!("{}", reason);
                 }
-                // Hearing from the server restarts the wait on what it owes.
+                // Any data from the server restarts the wait.
                 silent_since = if promises.map.is_empty() {
                     None
                 } else {
@@ -477,7 +477,7 @@ async fn client_thread_async(
     }
 }
 
-/// The server answered nothing for the stall limit while replies were owed.
+/// The server sent nothing for the stall limit while replies were pending.
 #[derive(Error, Debug)]
 #[error("{0}")]
 struct ServerSilent(String);
