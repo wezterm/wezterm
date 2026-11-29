@@ -93,9 +93,8 @@ pub trait Domain: Downcast + Send + Sync {
             None => anyhow::bail!("invalid pane id {}", pane_id),
         };
 
-        // Each split is checked for room before its pane is spawned or taken
-        // out of its tab, so a split that is refused leaves no pane outside
-        // a tab.
+        // Check for room first, before spawning or moving any pane.
+        // That way a refused split never leaves a pane outside a tab.
         let pane = match source {
             SplitSource::Spawn {
                 command,
@@ -118,8 +117,8 @@ pub trait Domain: Downcast + Send + Sync {
                 };
 
                 if src_tab.tab_id() == tab.tab_id() {
-                    // Taking the pane out gives its room to its neighbours,
-                    // so the split is checked on the tab without it.
+                    // Removing the pane gives its room to its neighbours,
+                    // so check the split on the tab without it.
                     tab.check_move_within(src_pane_id, pane_id, split_request)
                 } else {
                     tab.check_split(pane_index, split_request).map(|_| ())

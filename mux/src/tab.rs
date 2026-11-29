@@ -733,10 +733,11 @@ impl Tab {
         self.inner.lock().compute_split_size(pane_index, request)
     }
 
-    /// The split of the pane that has pane_index that `request` asks for,
-    /// or an error naming the sizes when the tab has no room for it.
-    /// Call it before making or taking the pane that goes into the split,
-    /// so that a split that is refused leaves no pane outside a tab.
+    /// Returns the split that `request` asks for on the pane at `pane_index`.
+    /// If the tab has no room for it, returns an error naming the sizes.
+    ///
+    /// Call this before creating or moving the pane that goes into the split.
+    /// Then a refused split never leaves a pane outside a tab.
     pub fn check_split(
         &self,
         pane_index: usize,
@@ -745,10 +746,10 @@ impl Tab {
         self.inner.lock().check_split(pane_index, request)
     }
 
-    /// Checks that the pane `moved`, which is in this tab, can be moved
-    /// beside the pane `beside` as `request` asks: that the tab without
-    /// `moved` has room for the split. It is tried on a copy of the tab's
-    /// tree, so no pane changes its place or size.
+    /// Checks that pane `moved` (in this tab) can move beside pane `beside`.
+    /// That is: the tab without `moved` has room for the split in `request`.
+    ///
+    /// It runs on a copy of the tree, so no pane moves or is resized.
     pub fn check_move_within(
         &self,
         moved: PaneId,
@@ -1650,9 +1651,11 @@ impl TabInner {
         dead_panes
     }
 
-    /// Takes the panes that `f` picks out of the tree, giving their space
-    /// to their neighbours. Returns the panes taken, and the size to give
-    /// each pane that is left whose size changed; no pane is resized here.
+    /// Removes the panes that `f` picks from the tree.
+    /// Their space goes to their neighbours.
+    ///
+    /// Returns the removed panes, and the new size of each remaining pane
+    /// whose size changed. No pane is actually resized here.
     fn take_panes_if<F>(&mut self, f: F) -> (Vec<Arc<dyn Pane>>, Vec<(Arc<dyn Pane>, TerminalSize)>)
     where
         F: Fn(usize, &Arc<dyn Pane>) -> bool,
@@ -2649,7 +2652,7 @@ mod test {
         assert_eq!(600, panes[2].pixel_height);
     }
 
-    /// Each pane of `tab` as (pane, left, width, the columns of its terminal).
+    /// Each pane of `tab` as (pane, left, width, terminal columns).
     fn columns(tab: &Tab) -> Vec<(PaneId, usize, usize, usize)> {
         tab.iter_panes()
             .iter()
@@ -2677,8 +2680,8 @@ mod test {
         tab
     }
 
-    /// 80 columns: pane 1 (39) | pane 2 (19) | pane 3 (20), the last two in
-    /// a split of their own.
+    /// 80 columns: pane 1 (39) | pane 2 (19) | pane 3 (20).
+    /// Panes 2 and 3 are in their own split.
     fn three_columns() -> Tab {
         let tab = tab_of_one_pane();
         for (index, id) in [(0, 2), (1, 3)] {
@@ -2744,7 +2747,7 @@ mod test {
             ..Default::default()
         };
 
-        // Without pane 2, pane 1 keeps its 39 columns: 50 more do not fit.
+        // Without pane 2, pane 1 still has 39 columns, so 50 more do not fit.
         let err = tab.check_move_within(2, 1, right(50)).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -2754,8 +2757,8 @@ mod test {
         );
         assert_eq!(columns(&tab), before);
 
-        // Without pane 2, pane 3 has 40 columns, room for 30 more; the tab is
-        // still as it was, every terminal at its size.
+        // Without pane 2, pane 3 has 40 columns, so 30 more fit.
+        // The tab itself is unchanged, every terminal at its old size.
         tab.check_move_within(2, 3, right(30)).unwrap();
         assert_eq!(columns(&tab), before);
 
