@@ -334,8 +334,8 @@ fn compute_min_size(tree: &Tree) -> (usize, usize) {
     }
 }
 
-/// The dimension of a tab along which its panes are laid out side by side:
-/// the columns a horizontal split divides, or the rows a vertical one does.
+/// The dimension a split divides.
+/// A horizontal split divides columns; a vertical one divides rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Axis {
     Cols,
@@ -358,8 +358,8 @@ impl Axis {
         }
     }
 
-    /// Gives `size` `cells` along this axis, and the pixels that many cells
-    /// of `cell` take.
+    /// Sets `size` to `cells` cells along this axis.
+    /// The pixel size is `cells` times the cell size in `cell`.
     fn set_cells(self, size: &mut TerminalSize, cells: usize, cell: &TerminalSize) {
         match self {
             Self::Cols => {
@@ -374,8 +374,8 @@ impl Axis {
         size.dpi = cell.dpi;
     }
 
-    /// The fewest cells along this axis that `tree` fits in: one per pane,
-    /// and one per divider between them.
+    /// The minimum cells `tree` needs along this axis.
+    /// That is one per pane, plus one per divider.
     fn min_cells(self, tree: &Tree) -> usize {
         let (cols, rows) = compute_min_size(tree);
         match self {
@@ -385,14 +385,18 @@ impl Axis {
     }
 }
 
-/// Sizes the splits of `tree` to `cells` along `axis`, as a tab resized as a
-/// whole does. A split dividing `axis` shares the cells beside its divider
-/// between its parts in proportion to the cells each has now, each part
-/// keeping at least its minimum; both parts of a split across `axis` take
-/// all of `cells`. Every split is sized from the top, so a tree whose parts
-/// did not add up adds up afterwards. `cells` must be at least the minimum
-/// of `tree` along `axis`. Only the split sizes change; the caller resizes
-/// the panes with apply_sizes_from_splits.
+/// Resizes the splits of `tree` to `cells` along `axis`, from the top down.
+///
+/// - A split that divides `axis` shares its cells (minus the divider)
+///   in proportion to each part's current size.
+///   Each part keeps at least its minimum.
+/// - Both parts of a split across `axis` get all of `cells`.
+///
+/// Afterwards the sizes always add up, even if they did not before.
+/// `cells` must be at least the minimum of `tree` along `axis`.
+///
+/// Only the split sizes change.
+/// The caller then resizes the panes with apply_sizes_from_splits.
 fn size_subtree(tree: &mut Tree, axis: Axis, cells: usize, cell: &TerminalSize) {
     let Tree::Node {
         left,
@@ -2463,9 +2467,10 @@ mod test {
         true
     }
 
-    /// The tree of a tab in short: a pane as `id:COLSxROWS` (its terminal's
-    /// size), a split as `[FIRST | SECOND]` (horizontal) or `[FIRST / SECOND]`
-    /// (vertical), each part prefixed with the size the split gives it.
+    /// A short text form of a tab's tree:
+    /// - a pane is `id:COLSxROWS` (its terminal's size)
+    /// - a split is `[FIRST | SECOND]` (horizontal) or `[FIRST / SECOND]` (vertical)
+    /// - each part starts with the size the split gives it
     fn describe(tree: &Tree) -> String {
         match tree {
             Tree::Empty => "empty".to_string(),
@@ -2494,8 +2499,8 @@ mod test {
         }
     }
 
-    /// Checks that the splits of `tab` fill the tab exactly, and that each
-    /// pane's terminal is the size of its place.
+    /// Checks that the splits of `tab` fill the tab exactly,
+    /// and that each pane's terminal matches its place in the tree.
     fn assert_fills(tab: &Tab, what: &str) {
         fn fills(tree: &Tree, cols: usize, rows: usize) -> bool {
             match tree {
@@ -2549,7 +2554,8 @@ mod test {
         }
     }
 
-    /// Splits the pane `pane` of `tab` as `request` asks, the new pane `id`.
+    /// Splits pane `pane` of `tab` as `request` asks.
+    /// The new pane gets id `id`.
     fn split_as(tab: &Tab, pane: PaneId, request: SplitRequest, id: PaneId) {
         let index = tab
             .iter_panes()
@@ -2619,8 +2625,8 @@ mod test {
     #[test]
     fn a_tab_resized_resizes_every_pane_of_its_splits() {
         use SplitDirection::{Horizontal, Vertical};
-        // Each layout: the splits made from an 80x24 tab holding pane 0, as
-        // (pane split, request, new pane).
+        // Each layout starts from an 80x24 tab with pane 0.
+        // Its splits are (pane to split, request, new pane).
         type Splits = Vec<(PaneId, SplitRequest, PaneId)>;
         let layouts: Vec<(&str, Splits)> = vec![
             (
@@ -2679,8 +2685,7 @@ mod test {
                 ],
             ),
         ];
-        // Larger, then down to the least each layout fits in, odd sizes, and
-        // back.
+        // Grow, shrink to the minimum, try odd sizes, then go back.
         let sizes = [
             (120, 46),
             (81, 25),
@@ -2701,8 +2706,7 @@ mod test {
             let (min_cols, min_rows) = compute_min_size(tab.inner.lock().pane.as_ref().unwrap());
             let tab = Arc::new(tab);
             for (cols, rows) in sizes {
-                // A resize that never returns fails the test, rather than
-                // hanging it.
+                // If a resize never returns, fail the test instead of hanging.
                 let (done, finished) = std::sync::mpsc::channel();
                 let resized = Arc::clone(&tab);
                 std::thread::spawn(move || {
