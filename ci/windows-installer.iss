@@ -7,7 +7,7 @@
 #define MyAppPublisher "Wez Furlong"
 #define MyAppURL "http://wezterm.org"
 #define MyAppExeName "wezterm-gui.exe"
-; TargetDir is the folder cargo built into; deploy.sh passes it as /DTargetDir.
+; TargetDir is the folder cargo built into; deploy.sh passes it as -DTargetDir.
 
 [Setup]
 AppId={{BCF6F0DA-5B9A-408D-8562-F680AE6E1EAF}
