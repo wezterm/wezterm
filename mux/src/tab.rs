@@ -45,9 +45,9 @@ struct TabInner {
     active: usize,
     zoomed: Option<Arc<dyn Pane>>,
     title: String,
-    /// Named values a program sets to recognize this tab by (see
-    /// `wezterm cli set-tab-var`). Unlike the title, nothing running in a
-    /// pane can change them.
+    /// Named values that programs use to identify this tab
+    /// (see `wezterm cli set-tab-var`).
+    /// Unlike the title, programs running in a pane cannot change them.
     vars: BTreeMap<String, String>,
     recency: Recency,
 }
@@ -541,8 +541,8 @@ impl Tab {
         self.inner.lock().vars.clone()
     }
 
-    /// Set the variable `name` to `value`, or remove it when `value` is None,
-    /// notifying listeners if it changed.
+    /// Set variable `name` to `value`, or remove it when `value` is None.
+    /// Notifies listeners if it changed.
     pub fn set_var(&self, name: &str, value: Option<&str>) {
         let mut inner = self.inner.lock();
         if crate::window::set_var(&mut inner.vars, name, value) {
@@ -558,13 +558,14 @@ impl Tab {
         }
     }
 
-    /// Take the variables a mux server reports for the tab it mirrors,
-    /// without notifying: the change is the server's, not one to send back.
+    /// Copy the variables reported by the mux server for this tab.
+    /// Does not notify listeners: the change came from the server,
+    /// so it must not be sent back.
     pub fn sync_vars(&self, vars: BTreeMap<String, String>) {
         self.inner.lock().vars = vars;
     }
 
-    /// Take one variable change a mux server reports, without notifying.
+    /// Apply one variable change reported by the mux server, without notifying.
     pub fn sync_var(&self, name: &str, value: Option<&str>) {
         crate::window::set_var(&mut self.inner.lock().vars, name, value);
     }
@@ -2623,7 +2624,8 @@ mod test {
 
     #[test]
     fn set_var_reports_only_real_changes() {
-        // Listeners are notified, and clients send a change on, only when it is one.
+        // Listeners are notified, and clients forward the change,
+        // only when something actually changed.
         let mut map = BTreeMap::new();
         assert!(crate::window::set_var(&mut map, "name", Some("v")));
         assert!(!crate::window::set_var(&mut map, "name", Some("v")));

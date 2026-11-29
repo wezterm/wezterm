@@ -825,8 +825,9 @@ pub struct WindowTitleChanged {
     pub title: String,
 }
 
-/// Sets (`value` is Some) or removes (None) a tab variable. A client sends it
-/// to change the variable; the server sends it to its clients when it changed.
+/// Sets a tab variable, or removes it when `value` is None.
+/// A client sends this to change a variable.
+/// The server sends it to its clients when a variable changes.
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub struct TabVarChanged {
     pub tab_id: TabId,
@@ -834,8 +835,9 @@ pub struct TabVarChanged {
     pub value: Option<String>,
 }
 
-/// Sets (`value` is Some) or removes (None) a window variable. A client sends it
-/// to change the variable; the server sends it to its clients when it changed.
+/// Sets a window variable, or removes it when `value` is None.
+/// A client sends this to change a variable.
+/// The server sends it to its clients when a variable changes.
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
 pub struct WindowVarChanged {
     pub window_id: WindowId,

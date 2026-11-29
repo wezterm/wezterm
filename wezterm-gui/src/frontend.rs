@@ -88,7 +88,8 @@ impl GuiFrontEnd {
                 }
                 MuxNotification::TabTitleChanged { .. } => {}
                 MuxNotification::WindowTitleChanged { .. } => {}
-                // Variables identify tabs and windows to programs; they show nowhere.
+                // Variables are only for programs to identify tabs and windows.
+                // They are not displayed anywhere.
                 MuxNotification::TabVarChanged { .. }
                 | MuxNotification::WindowVarChanged { .. } => {}
                 MuxNotification::TabResized(_) => {}

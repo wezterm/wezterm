@@ -14,9 +14,9 @@ pub struct Window {
     last_active_tab_id: Option<TabId>,
     workspace: String,
     title: String,
-    /// Named values a program sets to recognize this window by (see
-    /// `wezterm cli set-window-var`). Unlike the title, nothing running in a
-    /// pane can change them.
+    /// Named values that programs use to identify this window
+    /// (see `wezterm cli set-window-var`).
+    /// Unlike the title, programs running in a pane cannot change them.
     vars: BTreeMap<String, String>,
     initial_position: Option<GuiPosition>,
 }
@@ -64,8 +64,8 @@ impl Window {
         &self.title
     }
 
-    /// Set the variable `name` to `value`, or remove it when `value` is None,
-    /// notifying listeners if it changed.
+    /// Set variable `name` to `value`, or remove it when `value` is None.
+    /// Notifies listeners if it changed.
     pub fn set_var(&mut self, name: &str, value: Option<&str>) {
         if set_var(&mut self.vars, name, value) {
             Mux::try_get().map(|mux| {
@@ -78,13 +78,14 @@ impl Window {
         }
     }
 
-    /// Take the variables a mux server reports for the window it mirrors,
-    /// without notifying: the change is the server's, not one to send back.
+    /// Copy the variables reported by the mux server for this window.
+    /// Does not notify listeners: the change came from the server,
+    /// so it must not be sent back.
     pub fn sync_vars(&mut self, vars: BTreeMap<String, String>) {
         self.vars = vars;
     }
 
-    /// Take one variable change a mux server reports, without notifying.
+    /// Apply one variable change reported by the mux server, without notifying.
     pub fn sync_var(&mut self, name: &str, value: Option<&str>) {
         set_var(&mut self.vars, name, value);
     }
@@ -329,8 +330,8 @@ impl Window {
     }
 }
 
-/// Set `name` to `value` in `vars`, or remove it when `value` is None;
-/// returns whether that changed `vars`.
+/// Set `name` to `value` in `vars`, or remove it when `value` is None.
+/// Returns true if `vars` changed.
 pub(crate) fn set_var(
     vars: &mut BTreeMap<String, String>,
     name: &str,

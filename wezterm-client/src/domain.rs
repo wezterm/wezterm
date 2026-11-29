@@ -338,8 +338,10 @@ fn mux_notify_client_domain(local_domain_id: DomainId, notif: MuxNotification) -
             })
             .detach();
         }
-        // A variable set here, from Lua, on a tab or window of the server: set it there.
-        // Changes the server reports are mirrored with sync_var, which does not notify.
+        // A variable was set here, from Lua, on a tab or window of the server.
+        // Forward it to the server.
+        // Changes reported by the server are mirrored with sync_var,
+        // which does not notify, so they are not sent back.
         MuxNotification::TabVarChanged {
             tab_id,
             name,
@@ -535,7 +537,8 @@ impl ClientDomain {
         }
     }
 
-    /// A variable of a window of the server changed: mirror it, without sending it back.
+    /// The server changed a window variable.
+    /// Mirror it here, without sending it back.
     pub fn process_remote_window_var_change(
         &self,
         remote_window_id: WindowId,
@@ -551,7 +554,8 @@ impl ClientDomain {
         }
     }
 
-    /// A variable of a tab of the server changed: mirror it, without sending it back.
+    /// The server changed a tab variable.
+    /// Mirror it here, without sending it back.
     pub fn process_remote_tab_var_change(
         &self,
         remote_tab_id: TabId,

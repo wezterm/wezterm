@@ -1527,7 +1527,8 @@ impl TermWindow {
             | MuxNotification::ActiveWorkspaceChanged(_)
             | MuxNotification::WorkspaceRenamed { .. }
             | MuxNotification::Empty
-            // Variables identify tabs and windows to programs; they show nowhere.
+            // Variables are only for programs to identify tabs and windows.
+            // They are not displayed anywhere.
             | MuxNotification::TabVarChanged { .. }
             | MuxNotification::WindowVarChanged { .. }
             | MuxNotification::WindowWorkspaceChanged(_) => return true,
