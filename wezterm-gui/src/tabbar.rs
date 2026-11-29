@@ -297,11 +297,14 @@ fn compute_tab_title(
     }
 }
 
-/// Widths for tabs that want `wanted` cells each, sharing `available` cells.
-/// When they do not all fit, the width goes where it is needed: a tab whose
-/// title is shorter than an even share keeps its full width, and the cells it
-/// leaves are shared among the longer titles, which are clamped to a common
-/// width (the leftmost of them get one more cell when the division is uneven).
+/// Returns the width of each tab, sharing `available` cells.
+/// `wanted` is the width each tab's title wants.
+///
+/// When they don't all fit:
+/// - a title shorter than an even share keeps its full width;
+/// - the cells it leaves go to the longer titles,
+///   which are clamped to a common width;
+/// - if the division is uneven, the leftmost get one more cell.
 fn tab_widths(wanted: &[usize], available: usize) -> Vec<usize> {
     if wanted.iter().sum::<usize>() <= available {
         return wanted.to_vec();
