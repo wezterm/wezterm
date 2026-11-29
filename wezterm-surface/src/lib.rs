@@ -142,14 +142,15 @@ struct DiffState {
     /// Tracking the cursor and attributes in this way helps to coalesce
     /// lines of text into simpler strings.
     attr: Option<CellAttributes>,
-    /// The text of the cell drawn last, which the next cell's text follows
-    /// when the cursor is left where that cell ended.
+    /// The text of the last cell written.
+    /// Used to check whether the next cell's text would join its grapheme.
     last_text: String,
 }
 
-/// Whether `next`, read straight after `previous`, would join its grapheme
-/// rather than begin one of its own: an emoji modifier after an emoji, a
-/// regional indicator after another, a combining mark after a letter.
+/// Whether `next`, written right after `previous`, would merge with it
+/// into a single grapheme.
+/// For example: an emoji then a skin-tone modifier, two regional
+/// indicators, or a letter then a combining mark.
 fn joins_grapheme(previous: &str, next: &str) -> bool {
     if previous.is_empty() || next.is_empty() {
         return false;
@@ -173,9 +174,9 @@ impl DiffState {
 
     #[inline]
     fn set_cell(&mut self, col_num: usize, row_num: usize, other_cell: CellRef) {
-        // A cell whose text would join the grapheme of the cell drawn just
-        // before it is placed explicitly, so that whatever reads the changes
-        // keeps the two cells apart, as they are here.
+        // If this cell's text would join the previous cell's grapheme,
+        // move the cursor to it explicitly.
+        // That keeps the two cells apart for whatever reads the changes.
         let joins = joins_grapheme(&self.last_text, other_cell.str());
         self.last_text.clear();
         self.last_text.push_str(other_cell.str());
@@ -1846,10 +1847,10 @@ mod test {
 
     #[test]
     fn cells_whose_graphemes_would_join_are_drawn_apart() {
-        // A program can write graphemes in cells of their own that, read one
-        // after another, make one: an emoji then a skin tone modifier, two
-        // regional indicators. The changes must keep each in its own cell,
-        // or whatever reads them draws both in the cells of one.
+        // A program can put graphemes in separate cells that would merge
+        // into one if written back to back, e.g. an emoji then a skin-tone
+        // modifier, or two regional indicators.
+        // The diff must keep each one in its own cell.
         let mut line = Line::with_width(10, 0);
         for (idx, text) in [(0, "👍"), (2, "🏽"), (4, "🇸"), (6, "🇪")] {
             line.set_cell(
