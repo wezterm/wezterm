@@ -1,12 +1,13 @@
 //! The right-click menu.
 //!
-//! The menu is drawn by wezterm itself, with the same box model as the command
-//! palette, rather than asked of the platform. Linux has no system context menu
-//! a toolkit-less application can open, so drawing our own is the only way the
-//! menu looks and behaves the same on every OS and with every front end.
+//! wezterm draws the menu itself, with the same box model as the
+//! command palette, instead of using a platform menu.
+//! Linux has no system context menu that an app without a toolkit
+//! can open, so this is the only way to get the same menu on every OS.
 //!
-//! An entry can be a submenu, which opens beside it. The configuration adds
-//! entries to the tab bar's menu with the `augment-tab-bar-menu` event.
+//! An entry can be a submenu, which opens beside it.
+//! The config can add entries to the tab bar's menu
+//! with the `augment-tab-bar-menu` event.
 use crate::termwindow::box_model::*;
 use crate::termwindow::modal::Modal;
 use crate::termwindow::{DimensionContext, GuiWin, TermWindow, UIItemType};
@@ -28,9 +29,10 @@ use window::{Modifiers, WindowOps, WindowState};
 /// The event a configuration handles to add entries to the tab bar's menu.
 const TAB_BAR_MENU_EVENT: &str = "augment-tab-bar-menu";
 
-/// What choosing an entry does. Most entries are ordinary key assignments, so
-/// the menu shows the shortcut the input map has for them; the rest act on a
-/// particular tab or on the window, which no key assignment can name.
+/// What choosing an entry does.
+/// Most entries are key assignments, so the menu can show their shortcut.
+/// The rest act on a specific tab or on the window,
+/// which no key assignment can name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     Assignment(KeyAssignment),
@@ -57,8 +59,8 @@ enum Entry {
 }
 
 impl Entry {
-    /// Whether the entry can be highlighted: an item that does something, or
-    /// a submenu, which opens.
+    /// Whether the entry can be highlighted:
+    /// an item that does something, or a submenu.
     fn is_choosable(&self) -> bool {
         matches!(
             self,
@@ -99,8 +101,8 @@ pub enum MenuOutcome {
     Unchanged,
     /// What is highlighted or open changed, so the menu must be drawn again.
     Redraw,
-    /// The entry at this path (an index in the menu, then in each submenu
-    /// down to the entry) was chosen.
+    /// The entry at this path was chosen.
+    /// The path is an index in the menu, then in each submenu.
     Choose(Vec<usize>),
     /// The whole menu closes.
     Close,
@@ -108,16 +110,18 @@ pub enum MenuOutcome {
 
 pub struct ContextMenu {
     entries: Vec<Entry>,
-    /// Where the click was, in window pixels: the menu's top left corner
-    /// unless that would put part of it outside the window.
+    /// Where the click was, in window pixels.
+    /// This is the menu's top left corner, unless the menu would not fit.
     anchor: (isize, isize),
-    /// The levels that are open, and the entry highlighted in each: the first
-    /// is the menu itself, and each further level is the submenu of the entry
-    /// highlighted in the level before it. There is always at least one.
+    /// The open levels, and the entry highlighted in each.
+    /// The first is the menu itself.
+    /// Each next level is the submenu highlighted in the level before.
+    /// There is always at least one.
     cursor: RefCell<Vec<Option<usize>>>,
-    /// Whether a release over an entry chooses it. The release that ends the
-    /// opening press must not, or a menu opened near an edge, and so drawn
-    /// under the pointer, would choose whatever it opened on.
+    /// Whether a release over an entry chooses it.
+    /// The release of the press that opened the menu must not:
+    /// near an edge the menu is drawn under the pointer,
+    /// and would choose whatever it opened on.
     armed: Cell<bool>,
     element: RefCell<Option<Vec<ComputedElement>>>,
 }
@@ -130,8 +134,8 @@ fn split_command() -> SpawnCommand {
 }
 
 impl ContextMenu {
-    /// The menu for the terminal area: the clipboard first, then the pane,
-    /// the tab and the window, in the order they get further from the text.
+    /// The menu for the terminal area.
+    /// Order: clipboard, pane, tab, window.
     pub fn for_pane(term_window: &TermWindow, has_selection: bool, anchor: (isize, isize)) -> Self {
         let mut menu = Self::new(anchor);
         menu.assignment(
@@ -181,9 +185,8 @@ impl ContextMenu {
         menu
     }
 
-    /// The menu for the tab bar, which stands in for the title bar: the tab
-    /// that was clicked, if any, then the window, then what the configuration
-    /// added.
+    /// The menu for the tab bar, which stands in for the title bar.
+    /// Order: the tab clicked (if any), the window, then the config's entries.
     pub fn for_tab_bar(
         term_window: &TermWindow,
         tab_idx: Option<usize>,
@@ -246,8 +249,8 @@ impl ContextMenu {
         self.item(label, shortcut, MenuAction::Assignment(action), enabled);
     }
 
-    /// Adds the configuration's entries after a separator, each item with the
-    /// shortcut `shortcut` gives its action.
+    /// Adds the config's entries after a separator.
+    /// `shortcut` gives each item's shortcut.
     fn append(
         &mut self,
         added: Vec<UserEntry>,
@@ -298,8 +301,8 @@ impl ContextMenu {
         }
     }
 
-    /// Replaces the open levels and their highlights; returns true if that
-    /// changed what has to be drawn.
+    /// Replaces the open levels and their highlights.
+    /// Returns true if the menu must be redrawn.
     fn set_cursor(&self, cursor: Vec<Option<usize>>) -> bool {
         if *self.cursor.borrow() == cursor {
             return false;
@@ -309,8 +312,8 @@ impl ContextMenu {
         true
     }
 
-    /// The open levels once entry `idx` of the level at `depth` is
-    /// highlighted: the levels after it close, and a submenu opens.
+    /// The open levels after highlighting entry `idx` at `depth`.
+    /// Deeper levels close; if the entry is a submenu, it opens.
     fn highlighting(&self, depth: usize, idx: usize) -> Vec<Option<usize>> {
         let mut cursor = self.cursor.borrow().clone();
         cursor.truncate(depth + 1);
@@ -326,10 +329,12 @@ impl ContextMenu {
         cursor
     }
 
-    /// Highlights the entry under the pointer, `(depth, idx)`: entry `idx` of
-    /// the level open at `depth`. Over a submenu, that opens it. Away from
-    /// every entry, the deepest level has nothing highlighted, and the
-    /// submenus stay open. Returns true if that changed what has to be drawn.
+    /// Highlights the entry under the pointer: entry `idx` at `depth`.
+    /// - Over a submenu, it opens it.
+    /// - Away from every entry, the deepest level loses its highlight,
+    ///   and the submenus stay open.
+    ///
+    /// Returns true if the menu must be redrawn.
     pub fn hover(&self, at: Option<(usize, usize)>) -> bool {
         let depth_open = self.cursor.borrow().len();
         match at {
@@ -345,8 +350,8 @@ impl ContextMenu {
         }
     }
 
-    /// A release over entry `idx` of the level at `depth`: an item is chosen,
-    /// a submenu opens, but only once the menu is armed.
+    /// A release over entry `idx` at `depth`.
+    /// Once the menu is armed, it chooses an item or opens a submenu.
     pub fn release(&self, depth: usize, idx: usize) -> MenuOutcome {
         if !self.is_armed() || depth >= self.cursor.borrow().len() {
             return MenuOutcome::Unchanged;
@@ -369,14 +374,16 @@ impl ContextMenu {
         }
     }
 
-    /// Acts on a key: Up and Down move through the level that has the
-    /// highlight, Right or Enter open the highlighted submenu at its first
-    /// entry, Enter chooses the highlighted item, Left closes the deepest
-    /// submenu, and Escape closes it too, or the menu when none is open.
+    /// Acts on a key:
+    /// - Up/Down move through the level with the highlight.
+    /// - Right or Enter open the highlighted submenu at its first entry.
+    /// - Enter chooses the highlighted item.
+    /// - Left closes the deepest submenu.
+    /// - Escape closes the deepest submenu, or the menu if none is open.
     pub fn key(&self, key: MenuKey) -> MenuOutcome {
         let mut cursor = self.cursor.borrow().clone();
-        // The level the keys act on: the deepest one with a highlight. A
-        // submenu opened by hovering has none until it is entered.
+        // Keys act on the deepest level with a highlight.
+        // A submenu opened by hovering has none until it is entered.
         let focus = cursor.iter().rposition(Option::is_some).unwrap_or(0);
         let changed = |cursor| {
             if self.set_cursor(cursor) {
@@ -432,8 +439,8 @@ impl ContextMenu {
         self.armed.set(true);
     }
 
-    /// The pointer has moved to `coords`; a release now chooses, as long as
-    /// the pointer really left the spot where the menu was opened.
+    /// The pointer moved to `coords`.
+    /// If it left the spot where the menu opened, a release now chooses.
     pub fn pointer_moved(&self, coords: (isize, isize)) {
         let (x, y) = self.anchor;
         if (coords.0 - x).abs() > 2 || (coords.1 - y).abs() > 2 {
@@ -541,8 +548,8 @@ fn menu_entry(entry: UserEntry, shortcut: &dyn Fn(&KeyAssignment) -> Option<Stri
     }
 }
 
-/// The choosable entry after (or before) `from` in `entries`, going round;
-/// the first (or last) one when nothing is highlighted.
+/// The next (or previous) choosable entry after `from`, wrapping around.
+/// With nothing highlighted, the first (or last) one.
 fn step(entries: &[Entry], from: Option<usize>, forward: bool) -> Option<usize> {
     let len = entries.len();
     if len == 0 {
@@ -572,10 +579,11 @@ struct Size {
     height: f32,
 }
 
-/// Where the menu's top left corner goes: at the pointer, keeping the whole
-/// menu in the window. Past the right edge it moves left; past the bottom it
-/// opens upwards from the pointer, as menus do, and only if there is no room
-/// for that either is it pushed against an edge.
+/// Where the menu's top left corner goes.
+/// It starts at the pointer and stays inside the window:
+/// - past the right edge, it moves left;
+/// - past the bottom, it opens upwards from the pointer;
+/// - with no room for that either, it is pushed against the edge.
 fn place_menu(anchor: (f32, f32), size: Size, window: Size) -> (f32, f32) {
     let (mut x, mut y) = anchor;
     if x + size.width > window.width {
@@ -591,11 +599,12 @@ fn place_menu(anchor: (f32, f32), size: Size, window: Size) -> (f32, f32) {
     (x, y)
 }
 
-/// Where a submenu's top left corner goes: right of the level it opened
-/// from, `parent_x` being that level's left and right edges, at `top`, which
-/// puts its first entry level with the entry it opened from; left of that
-/// level when there is no room on the right, and moved up to stay in the
-/// window.
+/// Where a submenu's top left corner goes.
+/// `parent_x` is the parent level's left and right edges.
+/// `top` lines up its first entry with the entry it opened from.
+/// - It opens on the right of the parent level,
+///   or on the left if there is no room on the right.
+/// - It moves up to stay in the window.
 fn place_submenu(parent_x: (f32, f32), top: f32, size: Size, window: Size) -> (f32, f32) {
     let (parent_left, parent_right) = parent_x;
     let mut x = parent_right;
@@ -644,8 +653,8 @@ fn level_element(
 ) -> (Element, f32) {
     let (fg, bg, muted) = (colors.fg, colors.bg, colors.muted);
 
-    // Wide enough for the longest label and the longest shortcut or submenu
-    // mark, with room between them, so neither sits against its label.
+    // Wide enough for the longest label and the longest shortcut
+    // or submenu mark, with a gap between them.
     let label_cells = entries
         .iter()
         .map(|entry| match entry {
@@ -777,10 +786,11 @@ fn unicode_column_width(s: &str) -> usize {
     termwiz::cell::unicode_column_width(s, None)
 }
 
-/// The shortcut the input map has for `action`, as the command palette shows
-/// it. Where there are several, the one a reader is most likely to have and
-/// to press: on macOS a CMD shortcut, elsewhere one without SUPER, which the
-/// desktop environment tends to keep for itself.
+/// The shortcut for `action`, as the command palette shows it.
+/// If there are several, prefer:
+/// - on macOS, one with CMD;
+/// - elsewhere, one without SUPER
+///   (the desktop environment tends to keep SUPER for itself).
 fn shortcut_label(term_window: &TermWindow, action: &KeyAssignment) -> Option<String> {
     let mut keys = term_window.input_map.locate_app_wide_key_assignment(action);
     keys.sort_by_key(|(_, mods)| {
@@ -789,8 +799,8 @@ fn shortcut_label(term_window: &TermWindow, action: &KeyAssignment) -> Option<St
         } else {
             !mods.contains(Modifiers::SUPER)
         };
-        // A shortcut with no modifiers is a dedicated key such as Copy or
-        // Paste, which most keyboards lack, so it comes last.
+        // A shortcut with no modifiers is a dedicated key, like Copy
+        // or Paste. Most keyboards lack those, so it comes last.
         (!preferred, mods.is_empty(), mods.bits())
     });
     let (key, mods) = keys.into_iter().next()?;
@@ -815,10 +825,13 @@ fn shortcut_label(term_window: &TermWindow, action: &KeyAssignment) -> Option<St
 
 const ENTRY_KEYS: &str = "label, action, submenu and separator";
 
-/// The entries an `augment-tab-bar-menu` handler returned: nil for none, or a
-/// list of entries, each `{ label = ..., action = <key assignment> }`,
-/// `{ label = ..., submenu = { <entries> } }` or `{ separator = true }`.
-/// Anything else is refused, naming the entry and what is wrong with it.
+/// Parses what an `augment-tab-bar-menu` handler returned.
+/// It is nil for none, or a list of entries, each one of:
+/// - `{ label = ..., action = <key assignment> }`
+/// - `{ label = ..., submenu = { <entries> } }`
+/// - `{ separator = true }`
+///
+/// Anything else is an error naming the entry and what is wrong.
 pub fn user_entries(value: mlua::Value) -> anyhow::Result<Vec<UserEntry>> {
     match value {
         mlua::Value::Nil => Ok(vec![]),
@@ -826,8 +839,8 @@ pub fn user_entries(value: mlua::Value) -> anyhow::Result<Vec<UserEntry>> {
     }
 }
 
-/// How an error names the list at `within`, the labels of the submenus that
-/// lead to it.
+/// How an error names a list.
+/// `within` is the labels of the submenus that lead to it.
 fn list_name(within: &[String]) -> String {
     if within.is_empty() {
         "the list the handler returned".to_string()
@@ -974,11 +987,12 @@ impl TermWindow {
         self.set_modal(std::rc::Rc::new(menu));
     }
 
-    /// The entries the configuration's `augment-tab-bar-menu` handler adds,
-    /// called with the window, its active pane, and the index of the tab
-    /// clicked (nil when the click was not on a tab). A handler that fails,
-    /// or returns entries that are not as documented, is reported as other
-    /// configuration errors are, and the menu opens without its entries.
+    /// The entries the config's `augment-tab-bar-menu` handler adds.
+    /// The handler gets the window, its active pane,
+    /// and the index of the tab clicked (nil if not on a tab).
+    /// If the handler fails or returns invalid entries,
+    /// it is reported as a config error,
+    /// and the menu opens without its entries.
     fn tab_bar_menu_additions(&self, tab_idx: Option<usize>) -> Vec<UserEntry> {
         let window = GuiWin::new(self);
         let pane = self

@@ -257,9 +257,10 @@ impl super::TermWindow {
         }
     }
 
-    /// While the menu is open it takes every mouse event, so nothing reaches
-    /// the terminal or the tab bar underneath. A press outside the menu closes
-    /// it and goes no further, which is what menus do on every platform.
+    /// While the menu is open, it takes every mouse event.
+    /// Nothing reaches the terminal or the tab bar underneath.
+    /// A press outside the menu closes it and goes no further,
+    /// as menus do on every platform.
     fn mouse_event_context_menu(
         &mut self,
         menu: &ContextMenu,

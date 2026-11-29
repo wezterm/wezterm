@@ -161,9 +161,9 @@ pub enum UIItemType {
     ScrollThumb,
     BelowScrollThumb,
     Split(PositionedSplit),
-    /// A level of the right-click menu as a whole (the menu itself at depth
-    /// 0, then each open submenu), and each of its entries, by depth and
-    /// index.
+    /// A level of the right-click menu, by depth
+    /// (0 is the menu itself, then each open submenu),
+    /// and each of its entries, by depth and index.
     ContextMenu(usize),
     ContextMenuItem(usize, usize),
 }
