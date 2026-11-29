@@ -27,11 +27,9 @@ impl PointerHandler for WaylandState {
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
-        // Events that were already queued for a pointer we have since
-        // released (eg: the compositor removed the pointer capability while
-        // the session was being suspended) arrive with a dead proxy whose
-        // user data can no longer be resolved. There is nothing useful to do
-        // with them, so drop them rather than panic.
+        // Check if the queued event was for a dead pointer we have released already
+        // (e.g. when a compositor removes the pointer capability on session suspend).
+        // There is nothing useful to do in this case.
         let Some(pdata) = pointer.data::<PointerUserData>() else {
             log::debug!("ignoring {} events for released pointer", events.len());
             return;
