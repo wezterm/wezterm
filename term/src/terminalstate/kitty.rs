@@ -95,17 +95,15 @@ struct KittyVirtualPlacement {
 impl KittyVirtualPlacement {
     /// The tile for the placeholder cell at (row, col) of this placement,
     /// as its position within the grid that the renderer fits the image
-    /// into, or None if that lies outside the grid.
-    fn tile(&self, row: u32, col: u32) -> Option<(TextureCoordinate, TextureCoordinate)> {
-        if row as usize >= self.rows || col as usize >= self.cols {
-            return None;
-        }
+    /// into. A position outside the grid is kept too: the renderer draws
+    /// nothing there, and it shows if the placement grows to include it.
+    fn tile(&self, row: u32, col: u32) -> (TextureCoordinate, TextureCoordinate) {
         let cols = self.cols as f32;
         let rows = self.rows as f32;
-        Some((
+        (
             TextureCoordinate::new_f32(col as f32 / cols, row as f32 / rows),
             TextureCoordinate::new_f32((col + 1) as f32 / cols, (row + 1) as f32 / rows),
-        ))
+        )
     }
 
     /// The (row, col) of this placement that a tile was cut for.
@@ -430,29 +428,28 @@ impl TerminalState {
         };
 
         // Blank the cell: the placeholder text must never reach the font
-        // system, and a reference outside the placement grid displays
-        // nothing
+        // system. Its tile keeps its grid position even outside the grid,
+        // as kitty resolves placeholders when rendering and shows them if
+        // the placement grows.
         let mut cell = Cell::new(' ', pen.clone());
+        let (top_left, bottom_right) = vp.tile(row, col);
+        cell.attrs_mut().attach_image(Box::new(
+            ImageCell::with_z_index(
+                top_left,
+                bottom_right,
+                img,
+                vp.z_index,
+                0,
+                0,
+                0,
+                0,
+                Some(image_id),
+                placement_id,
+            )
+            .fit_to_grid(),
+        ));
 
-        if let Some((top_left, bottom_right)) = vp.tile(row, col) {
-            cell.attrs_mut().attach_image(Box::new(
-                ImageCell::with_z_index(
-                    top_left,
-                    bottom_right,
-                    img,
-                    vp.z_index,
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(image_id),
-                    placement_id,
-                )
-                .fit_to_grid(),
-            ));
-        }
-
-        if cell.attrs().images().is_some() {
+        {
             let row = self.screen().visible_row_to_stable_row(y);
             let screen = self.screen.active_kind();
             self.kitty_img
@@ -535,7 +532,7 @@ impl TerminalState {
     /// A client may replace a virtual placement while its placeholders are
     /// displayed, for example to redraw it at a new size, and won't reprint
     /// them if they are unchanged text to it. Recut their tiles from the
-    /// new grid, detaching those that no longer fall within it.
+    /// new grid.
     fn kitty_rebind_placeholder_tiles(
         &mut self,
         image_id: u32,
@@ -563,20 +560,11 @@ impl TerminalState {
             self.kitty_update_placement_lines(&info, |line| {
                 let mut changed = false;
                 for c in line.cells_mut() {
-                    let attrs = c.attrs_mut();
-                    let mut outside = vec![];
-                    for tile in attrs.images_mut().filter(|t| is_replaced_tile(t)) {
+                    for tile in c.attrs_mut().images_mut().filter(|t| is_replaced_tile(t)) {
                         let (row, col) = old.tile_position(tile);
-                        match new.tile(row, col) {
-                            Some((top_left, bottom_right)) => {
-                                tile.set_tile(top_left, bottom_right, new.z_index)
-                            }
-                            None => outside.push(tile.placement_id()),
-                        }
+                        let (top_left, bottom_right) = new.tile(row, col);
+                        tile.set_tile(top_left, bottom_right, new.z_index);
                         changed = true;
-                    }
-                    for p in outside {
-                        attrs.detach_image_with_placement(image_id, p);
                     }
                 }
                 changed

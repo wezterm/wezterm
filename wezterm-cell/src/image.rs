@@ -783,6 +783,13 @@ mod grid_fit_test {
         assert_eq!(last.bottom_right, TextureCoordinate::new_f32(1., 1.));
     }
 
+    /// A tile kept for a position outside the grid draws nothing.
+    #[test]
+    fn position_outside_the_grid_draws_nothing() {
+        assert_eq!(tile((2, 0), (2, 2), (20., 40.)), None);
+        assert_eq!(tile((0, 3), (2, 2), (20., 40.)), None);
+    }
+
     /// A 20x5 image in a 20x40 grid already fits the width and is centered
     /// vertically; a cell only partly covered draws into that part only.
     #[test]

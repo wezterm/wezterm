@@ -290,17 +290,27 @@ fn kitty_unicode_placeholder_in_scrollback_rebinds_to_replaced_placement() {
     assert_eq!(tile_left(&term.screen().all_lines()[0], 1), 0.25);
 }
 
-/// A tile that no longer falls within the replaced grid shows nothing.
+/// As in kitty, a placeholder outside the grid shows nothing, but keeps
+/// its place: shrinking a placement and growing it back shows it again.
 #[test]
-fn kitty_unicode_placeholder_outside_replaced_placement_is_detached() {
+fn kitty_unicode_placeholder_outside_the_grid_shows_when_it_grows() {
     let mut term = placeholder_tiles(3, 0, "");
 
     term.print("\x1b_Ga=p,U=1,i=42,C=1,c=1,r=2\x1b\\");
+    assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 1.0);
 
-    let lines = term.screen().visible_lines();
-    let cells: Vec<_> = lines[0].visible_cells().collect();
-    assert_eq!(cells[0].attrs().images().is_some(), true);
-    assert_eq!(cells[1].attrs().images().is_none(), true);
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=2,r=2\x1b\\");
+    assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 0.5);
+}
+
+/// The same holds for a placeholder printed outside the grid.
+#[test]
+fn kitty_unicode_placeholder_printed_outside_the_grid_shows_when_it_grows() {
+    let mut term = placeholders_of(42, "\u{10eeee}\u{305}\u{30e}");
+    assert_eq!(tile_at(&term, 0).top_left().x.into_inner(), 1.0);
+
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=4,r=2\x1b\\");
+    assert_eq!(tile_at(&term, 0).top_left().x.into_inner(), 0.5);
 }
 
 /// A 2x2 RGBA image, base64 encoded.
