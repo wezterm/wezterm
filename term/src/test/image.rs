@@ -598,3 +598,14 @@ fn kitty_unicode_placeholder_on_another_row_starts_a_new_run() {
     assert_eq!(tile.top_left().x.into_inner(), 0.0);
     assert_eq!(tile.top_left().y.into_inner(), 0.5);
 }
+
+/// As in kitty, a placeholder that encodes a placement id refers to
+/// exactly that placement, not to the image's placement without an id.
+#[test]
+fn kitty_unicode_placeholder_with_placement_id_needs_that_placement() {
+    // Underline color 7 encodes placement id 7; only an id-less one exists
+    let term = placeholders_of(42, "\x1b[58;2;0;0;7m\u{10eeee}\u{305}\u{305}");
+    let lines = term.screen().visible_lines();
+    let cell = lines[0].visible_cells().next().unwrap();
+    assert_eq!(cell.attrs().images().is_none(), true);
+}

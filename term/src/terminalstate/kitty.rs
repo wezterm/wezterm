@@ -126,28 +126,26 @@ struct PlaceholderTile {
 }
 
 /// Find the virtual placement that a placeholder referencing `placement_id`
-/// resolves to, returning its placement id along with it.
+/// resolves to, returning its placement id along with it. As in kitty, a
+/// placeholder that encodes a placement id refers to exactly that one, and
+/// one that doesn't refers to any virtual placement of the image: the one
+/// without an id if there is one, else the lowest id, so the choice is
+/// stable.
 fn resolve_virtual_placement(
     placements: &HashMap<(u32, Option<u32>), KittyVirtualPlacement>,
     image_id: u32,
     placement_id: Option<u32>,
 ) -> Option<(Option<u32>, KittyVirtualPlacement)> {
-    if let Some(vp) = placements.get(&(image_id, placement_id)) {
-        return Some((placement_id, *vp));
+    match placement_id {
+        Some(_) => placements
+            .get(&(image_id, placement_id))
+            .map(|vp| (placement_id, *vp)),
+        None => placements
+            .iter()
+            .filter(|((id, _), _)| *id == image_id)
+            .min_by_key(|((_, pid), _)| *pid)
+            .map(|((_, pid), vp)| (*pid, *vp)),
     }
-    if let Some(vp) = placements.get(&(image_id, None)) {
-        return Some((None, *vp));
-    }
-    // A placeholder that doesn't encode a placement id refers
-    // to any virtual placement of the image, as in kitty
-    if placement_id.is_some() {
-        return None;
-    }
-    placements
-        .iter()
-        .filter(|((id, _), _)| *id == image_id)
-        .min_by_key(|((_, pid), _)| *pid)
-        .map(|((_, pid), vp)| (*pid, *vp))
 }
 
 #[derive(Debug, Default)]
