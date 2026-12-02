@@ -116,6 +116,15 @@ impl KittyVirtualPlacement {
     }
 }
 
+/// What the placeholder tile of a cell refers to.
+struct PlaceholderTile {
+    image_id: u32,
+    /// The placement id the placeholder encoded, if any
+    placement_id: Option<u32>,
+    row: u32,
+    col: u32,
+}
+
 /// Find the virtual placement that a placeholder referencing `placement_id`
 /// resolves to, returning its placement id along with it.
 fn resolve_virtual_placement(
@@ -372,32 +381,43 @@ impl TerminalState {
             return false;
         }
 
-        // The placeholder carries up to three diacritics:
-        // row, column, and the most significant byte of the image id.
+        // Up to three diacritics follow the placeholder: row, column, and
+        // the most significant byte of the image id. As in kitty, one that
+        // isn't in the table counts as omitted, and any beyond the third
+        // are ignored.
         let mut values = [None; 3];
-        let mut chars = g.chars();
-        chars.next(); // the placeholder char itself
-        for (i, c) in chars.enumerate() {
-            match (i < values.len(), diacritic_value(c)) {
-                (true, Some(v)) => values[i] = Some(v),
-                // Anything else combined with the placeholder isn't a
-                // well formed reference
-                _ => return false,
-            }
+        for (value, c) in values.iter_mut().zip(g.chars().skip(1)) {
+            *value = diacritic_value(c);
         }
 
         // The low 24 bits of the image id travel in the foreground color,
         // the optional high byte in the third diacritic. An optional
         // placement id travels in the underline color.
-        let mut image_id = match color_encoded_id(pen.foreground()) {
+        let id_low = match color_encoded_id(pen.foreground()) {
             Some(id) => id,
             None => return false,
         };
-        if let Some(msb) = values[2] {
-            image_id |= msb << 24;
-        }
         // An underline color of zero means the same as not specifying one
         let placement_id = color_encoded_id(pen.underline_color()).filter(|&id| id != 0);
+
+        // Kitty's rule for runs of placeholders: one continues the
+        // placeholder to its left if both refer to the same image and
+        // placement and the values it does give agree, taking the others
+        // from there. Otherwise, omitted values are 0.
+        let [row, col, id_high] = values;
+        let (row, col, id_high) = match self.kitty_placeholder_to_left(x, y) {
+            Some(left)
+                if left.image_id & 0xff_ffff == id_low
+                    && left.placement_id == placement_id
+                    && row.map_or(true, |row| row == left.row)
+                    && col.map_or(true, |col| col == left.col + 1)
+                    && id_high.map_or(true, |high| high == left.image_id >> 24) =>
+            {
+                (left.row, left.col + 1, left.image_id >> 24)
+            }
+            _ => (row.unwrap_or(0), col.unwrap_or(0), id_high.unwrap_or(0)),
+        };
+        let image_id = id_low | id_high << 24;
 
         let vp =
             resolve_virtual_placement(&self.kitty_img.virtual_placements, image_id, placement_id)
@@ -408,20 +428,6 @@ impl TerminalState {
             _ => {
                 self.kitty_img.unresolved_placeholders = true;
                 return false;
-            }
-        };
-
-        let (row, col) = match (values[0], values[1]) {
-            (Some(row), Some(col)) => (row, col),
-            (row, col) => {
-                // Omitted diacritics continue from the placeholder cell to
-                // our left, as in kitty
-                match self.kitty_placeholder_to_left(x, y, image_id, vp) {
-                    Some((prev_row, prev_col)) => {
-                        (row.unwrap_or(prev_row), col.unwrap_or(prev_col + 1))
-                    }
-                    None => (row.unwrap_or(0), col.unwrap_or(0)),
-                }
             }
         };
 
@@ -465,24 +471,37 @@ impl TerminalState {
         true
     }
 
-    /// If the cell to the left of (x, y) displays a tile of the given
-    /// virtual placement, recover its (row, col) from the tile's texture
-    /// coordinates, so that placeholders with omitted diacritics can
-    /// continue from it.
+    /// What the placeholder tile shown by the cell to the left of (x, y)
+    /// refers to, so that a placeholder with omitted values can continue
+    /// from it.
     fn kitty_placeholder_to_left(
         &mut self,
         x: usize,
         y: VisibleRowIndex,
-        image_id: u32,
-        vp: KittyVirtualPlacement,
-    ) -> Option<(u32, u32)> {
+    ) -> Option<PlaceholderTile> {
         if x == 0 {
             return None;
         }
-        let cell = self.screen_mut().get_cell(x - 1, y)?;
-        let images = cell.attrs().images()?;
-        let img = images.iter().find(|img| img.image_id() == Some(image_id))?;
-        Some(vp.tile_position(img))
+        let tile = {
+            let cell = self.screen_mut().get_cell(x - 1, y)?;
+            cell.attrs()
+                .images()?
+                .into_iter()
+                .find(|tile| tile.fits_to_grid())?
+        };
+        let image_id = tile.image_id()?;
+        let (_, vp) = resolve_virtual_placement(
+            &self.kitty_img.virtual_placements,
+            image_id,
+            tile.placement_id(),
+        )?;
+        let (row, col) = vp.tile_position(&tile);
+        Some(PlaceholderTile {
+            image_id,
+            placement_id: tile.placement_id(),
+            row,
+            col,
+        })
     }
 
     /// Placeholder text and the graphics commands it refers to can arrive

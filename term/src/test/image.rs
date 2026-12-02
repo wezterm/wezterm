@@ -2,7 +2,7 @@
 
 use super::*;
 use k9::assert_equal as assert_eq;
-use wezterm_cell::image::ImageDataType;
+use wezterm_cell::image::{ImageCell, ImageDataType};
 use wezterm_surface::change::ImageData;
 
 /// A tiny but valid 11x11 PNG, base64 encoded.
@@ -534,4 +534,67 @@ fn image_lines_below_the_cursor_survive_resize() {
     let lines = term.screen().visible_lines();
     let cell = lines[1].visible_cells().next().unwrap();
     assert_eq!(cell.attrs().images().is_some(), true);
+}
+
+/// Image `image_id` with a 2x2 virtual placement, then `text` printed in
+/// the foreground color that encodes the id's low 24 bits.
+fn placeholders_of(image_id: u32, text: &str) -> TestTerm {
+    let mut term = TestTerm::new(3, 10, 0);
+    let seq = format!(
+        "\x1b_Ga=t,i={},t=d,f=100;{}\x1b\\",
+        image_id, TINY_PNG_BASE64
+    );
+    term.print(seq.as_bytes());
+    term.print(format!("\x1b_Ga=p,U=1,i={},C=1,c=2,r=2\x1b\\", image_id).as_bytes());
+    let low = image_id & 0xff_ffff;
+    term.print(
+        format!(
+            "\x1b[38;2;{};{};{}m",
+            low >> 16,
+            (low >> 8) & 0xff,
+            low & 0xff
+        )
+        .as_bytes(),
+    );
+    term.print(text);
+    term
+}
+
+fn tile_at(term: &TestTerm, x: usize) -> ImageCell {
+    let lines = term.screen().visible_lines();
+    let cell = lines[0].visible_cells().nth(x).unwrap();
+    cell.attrs().images().expect("image tile attached")[0].clone()
+}
+
+/// As in kitty, a combining mark that isn't in the diacritics table counts
+/// as omitted, and marks beyond the third are ignored.
+#[test]
+fn kitty_unicode_placeholder_ignores_unknown_and_extra_diacritics() {
+    // U+0300 isn't in the table: the column continues from the left
+    let term = placeholders_of(42, "\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{300}");
+    assert_eq!(tile_at(&term, 1).top_left().x.into_inner(), 0.5);
+
+    let term = placeholders_of(42, "\u{10eeee}\u{305}\u{305}\u{305}\u{30d}");
+    assert_eq!(tile_at(&term, 0).image_id(), Some(42));
+}
+
+/// The high byte of the image id continues from the left like row and
+/// column do, so a client only needs to give it on the first cell.
+#[test]
+fn kitty_unicode_placeholder_infers_the_image_id_high_byte() {
+    let image_id = (1 << 24) | 42;
+    let term = placeholders_of(image_id, "\u{10eeee}\u{305}\u{305}\u{30d}\u{10eeee}");
+    assert_eq!(tile_at(&term, 0).image_id(), Some(image_id));
+    assert_eq!(tile_at(&term, 1).image_id(), Some(image_id));
+    assert_eq!(tile_at(&term, 1).top_left().x.into_inner(), 0.5);
+}
+
+/// A placeholder whose row differs from the one to its left starts a new
+/// run, and its omitted column is 0, not the next column.
+#[test]
+fn kitty_unicode_placeholder_on_another_row_starts_a_new_run() {
+    let term = placeholders_of(42, "\u{10eeee}\u{305}\u{305}\u{10eeee}\u{30d}");
+    let tile = tile_at(&term, 1);
+    assert_eq!(tile.top_left().x.into_inner(), 0.0);
+    assert_eq!(tile.top_left().y.into_inner(), 0.5);
 }
