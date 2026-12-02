@@ -509,3 +509,29 @@ fn kitty_delete_reaches_inactive_screen() {
     assert_eq!(primary_screen_shows(&term, 7), false);
     assert_eq!(primary_screen_shows(&term, 42), false);
 }
+
+/// Resizing drops blank lines between the cursor and the bottom of the
+/// screen. A line of image cells is spaces with images attached, and must
+/// survive even when the cursor has moved above it, as TUIs do.
+#[test]
+fn image_lines_below_the_cursor_survive_resize() {
+    let mut term = TestTerm::new(4, 10, 0);
+    term.print("top\r\n");
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=100;{}\x1b\\", TINY_PNG_BASE64);
+    term.print(seq.as_bytes());
+    term.print("\x1b_Ga=p,U=1,i=42,c=2,r=1\x1b\\");
+    term.print("\x1b[38;2;0;0;42m\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}\x1b[39m");
+    term.print("\x1b[1;1H");
+
+    term.resize(TerminalSize {
+        rows: 6,
+        cols: 10,
+        pixel_width: 0,
+        pixel_height: 0,
+        dpi: 0,
+    });
+
+    let lines = term.screen().visible_lines();
+    let cell = lines[1].visible_cells().next().unwrap();
+    assert_eq!(cell.attrs().images().is_some(), true);
+}
