@@ -402,12 +402,23 @@ impl CellAttributes {
         detached
     }
 
-    /// The attached images, for adjusting in place. Changing their z-index
-    /// must not change their relative order.
-    pub fn images_mut(&mut self) -> impl Iterator<Item = &mut ImageCell> + '_ {
-        self.fat
-            .iter_mut()
-            .flat_map(|fat| fat.image.iter_mut().map(|im| &mut **im))
+    /// Adjust the attached images in place; `f` returns true if it changed
+    /// the one it was given. Since that may change a z-index, the images
+    /// are put back in z-index order afterwards. Returns true if any
+    /// image was changed.
+    pub fn update_images(&mut self, mut f: impl FnMut(&mut ImageCell) -> bool) -> bool {
+        let fat = match self.fat.as_mut() {
+            Some(fat) => fat,
+            None => return false,
+        };
+        let mut changed = false;
+        for im in fat.image.iter_mut() {
+            changed |= f(im);
+        }
+        if changed {
+            fat.image.sort_by_key(|im| im.z_index());
+        }
+        changed
     }
 
     /// Add an image attachement, preserving any existing attachments.

@@ -555,16 +555,9 @@ impl TerminalState {
         new: KittyVirtualPlacement,
     ) {
         let virtual_placements = self.kitty_img.virtual_placements.clone();
-        let regular_placements: Vec<Option<u32>> = self
-            .kitty_img
-            .placements
-            .keys()
-            .filter(|(id, _)| *id == image_id)
-            .map(|(_, p)| *p)
-            .collect();
         let is_replaced_tile = |tile: &ImageCell| {
-            tile.image_id() == Some(image_id)
-                && !regular_placements.contains(&tile.placement_id())
+            tile.fits_to_grid()
+                && tile.image_id() == Some(image_id)
                 && resolve_virtual_placement(&virtual_placements, image_id, tile.placement_id())
                     .map(|(p, _)| p)
                     == Some(placement_id)
@@ -574,12 +567,15 @@ impl TerminalState {
             self.kitty_update_placement_lines(&info, |line| {
                 let mut changed = false;
                 for c in line.cells_mut() {
-                    for tile in c.attrs_mut().images_mut().filter(|t| is_replaced_tile(t)) {
+                    changed |= c.attrs_mut().update_images(|tile| {
+                        if !is_replaced_tile(tile) {
+                            return false;
+                        }
                         let (row, col) = old.tile_position(tile);
                         let (top_left, bottom_right) = new.tile(row, col);
                         tile.set_tile(top_left, bottom_right, new.z_index);
-                        changed = true;
-                    }
+                        true
+                    });
                 }
                 changed
             });
@@ -847,9 +843,9 @@ impl TerminalState {
             self.kitty_update_placement_lines(&info, |line| {
                 let mut replaced = false;
                 for c in line.cells_mut() {
-                    for tile in c.attrs_mut().images_mut().filter(|t| t.fits_to_grid()) {
-                        replaced |= tile.replace_data_for_image_id(image_id, data);
-                    }
+                    replaced |= c.attrs_mut().update_images(|tile| {
+                        tile.fits_to_grid() && tile.replace_data_for_image_id(image_id, data)
+                    });
                 }
                 replaced
             });
