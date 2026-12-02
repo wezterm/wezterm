@@ -60,6 +60,7 @@ local act = wezterm.action
 | Single Middle Down | `NONE`   | `act.PasteFrom("PrimarySelection")`  |
 | Single Left Drag | `SUPER` | `act.StartWindowDrag` (*since 20210314-114017-04b7cedd*) |
 | Single Left Drag | `CTRL+SHIFT` | `act.StartWindowDrag` (*since 20210314-114017-04b7cedd*) |
+| Single Right Down | `NONE` | `act.ShowContextMenu` |
 
 If you don't want the default assignments to be registered, you can
 disable all of them with this configuration; if you chose to do this,
@@ -189,6 +190,15 @@ config.mouse_bindings = {
 return config
 ```
 
+
+## Pane Titlebar Dragging
+
+When [`show_pane_title_bar`](lua/config/show_pane_title_bar.md) is enabled (the default), each pane displays a compact 1-row titlebar (`:: <title>`) at the top that acts as a live drag handle and quick menu bar:
+
+* **Swap panes within the same window**: Drag a pane's titlebar over the center (`25%–75%`) of another pane in the same window. A **green/teal** full-pane highlight appears; releasing swaps the two panes in place.
+* **Rearrange or migrate onto an edge**: Drag a pane's titlebar near the **top**, **bottom**, **left**, or **right** edge of another pane in the same window or in another WezTerm window. A **blue** half-pane highlight previews the split; releasing moves and splits the pane there.
+* **Pop out to a new window**: Drag a pane from a multi-pane window and release outside all WezTerm windows to move it into a new window at the drop location (if it is already the sole pane in its window, the window itself is repositioned).
+* **Right-click titlebar**: Right-clicking a pane's titlebar focuses that pane and opens [`ShowContextMenu`](lua/keyassignment/ShowContextMenu.md).
 
 # Gotcha on binding an 'Up' event only
 

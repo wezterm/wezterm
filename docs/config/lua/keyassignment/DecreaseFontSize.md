@@ -1,6 +1,6 @@
 # `DecreaseFontSize`
 
-Decreases the font size of the current window by 10%
+Decreases the font size of the active pane by 10% independently of other split panes.
 
 ```lua
 config.keys = {

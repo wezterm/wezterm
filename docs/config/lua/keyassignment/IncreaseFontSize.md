@@ -1,6 +1,6 @@
 # `IncreaseFontSize`
 
-Increases the font size of the current window by 10%
+Increases the font size of the active pane by 10% independently of other split panes.
 
 ```lua
 config.keys = {
