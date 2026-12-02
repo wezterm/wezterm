@@ -166,6 +166,11 @@ As features stabilize some brief notes about them will accumulate here.
   `CTRL-u` to kill back to the start of the line. Thanks to @bew! #8013
 
 #### Fixed
+* Kitty graphics protocol: deleting or replacing an image while a full screen
+  application held the alternate screen updated the wrong screen, leaving the
+  stale image on the other one.
+* Rows of images could disappear when the window was resized while the cursor
+  was above them, because they were treated as blank lines.
 * Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the
   alternate screen for panes in a `wezterm connect` domain, because the client
   always reported the alternate screen as inactive. The server now advises the
