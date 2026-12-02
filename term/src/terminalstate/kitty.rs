@@ -797,12 +797,15 @@ impl TerminalState {
     /// Placeholder cells hold the image data that was current when they
     /// were printed. Retransmitting an image under the same id must update
     /// them in place, since the client won't reprint unchanged placeholders.
+    /// Tiles of regular placements on the same rows are left alone.
     fn kitty_replace_virtual_image_data(&mut self, image_id: u32, data: &Arc<ImageData>) {
         for info in self.kitty_placeholder_extents(image_id) {
             self.kitty_update_placement_lines(&info, |line| {
                 let mut replaced = false;
                 for c in line.cells_mut() {
-                    replaced |= c.attrs_mut().replace_image_data(image_id, data);
+                    for tile in c.attrs_mut().images_mut().filter(|t| t.fits_to_grid()) {
+                        replaced |= tile.replace_data_for_image_id(image_id, data);
+                    }
                 }
                 replaced
             });

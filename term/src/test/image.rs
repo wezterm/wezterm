@@ -619,3 +619,33 @@ fn kitty_unicode_placeholder_with_placement_id_needs_that_placement() {
     let cell = lines[0].visible_cells().next().unwrap();
     assert_eq!(cell.attrs().images().is_none(), true);
 }
+
+/// Retransmitting an image updates its placeholder tiles, but not a
+/// regular placement of the same image on a row in between.
+#[test]
+fn kitty_retransmit_leaves_regular_placements_alone() {
+    let mut term = TestTerm::new(6, 10, 0);
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=100;{}\x1b\\", TINY_PNG_BASE64);
+    term.print(seq.as_bytes());
+    term.print("\x1b_Ga=p,U=1,i=42,C=1,c=2,r=1\x1b\\");
+    let placeholders = "\x1b[38;2;0;0;42m\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}\x1b[39m";
+    term.print(placeholders);
+    term.print("\r\n\x1b_Ga=p,i=42,p=5,C=1,c=2,r=1\x1b\\\r\n");
+    term.print(placeholders);
+
+    let hash_at = |term: &TestTerm, y: usize| {
+        let lines = term.screen().visible_lines();
+        let cell = lines[y].visible_cells().next().unwrap();
+        cell.attrs().images().expect("image attached")[0]
+            .image_data()
+            .hash()
+    };
+    let printed = hash_at(&term, 1);
+
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=32,s=2,v=2;{}\x1b\\", TINY_RGBA_BASE64);
+    term.print(seq.as_bytes());
+
+    assert_ne!(hash_at(&term, 0), printed);
+    assert_ne!(hash_at(&term, 2), printed);
+    assert_eq!(hash_at(&term, 1), printed);
+}
