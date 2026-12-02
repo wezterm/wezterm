@@ -244,8 +244,22 @@ impl TerminalState {
             placement,
             verbosity
         );
-        if image_id != 0 && !placement.unicode_placeholder {
-            self.kitty_remove_placement(image_id, placement.placement_id);
+        if image_id != 0 {
+            let placement_id = placement.placement_id;
+            if !placement.unicode_placeholder {
+                self.kitty_remove_regular_placements(image_id, placement_id);
+            }
+            // A placement id names one placement of either kind, as in
+            // kitty, so a put replaces one of the other kind too. A virtual
+            // placement of the same kind is replaced where it is recorded,
+            // so its placeholders can be recut.
+            if placement_id.is_some() {
+                if placement.unicode_placeholder {
+                    self.kitty_remove_regular_placements(image_id, placement_id);
+                } else {
+                    self.kitty_remove_virtual_placements(image_id, placement_id);
+                }
+            }
         }
         let img = Arc::clone(self.kitty_img.id_to_data.get(&image_id).ok_or_else(|| {
             anyhow::anyhow!(
@@ -736,6 +750,9 @@ impl TerminalState {
         }
     }
 
+    /// Detach a regular placement from the lines it covers. Placeholder
+    /// tiles of the same image on those lines belong to virtual placements
+    /// and stay.
     fn kitty_remove_placement_from_model(
         &mut self,
         image_id: u32,
@@ -744,8 +761,9 @@ impl TerminalState {
     ) {
         self.kitty_update_placement_lines(&info, |line| {
             for c in line.cells_mut() {
-                c.attrs_mut()
-                    .detach_image_with_placement(image_id, placement_id);
+                c.attrs_mut().retain_images(|im| {
+                    im.fits_to_grid() || !im.matches_placement(image_id, placement_id)
+                });
             }
             true
         });
@@ -838,7 +856,23 @@ impl TerminalState {
         }
     }
 
+    /// Remove placement `placement_id` of the image, or all of its
+    /// placements for None, regular and virtual.
     fn kitty_remove_placement(&mut self, image_id: u32, placement_id: Option<u32>) {
+        self.kitty_remove_regular_placements(image_id, placement_id);
+        self.kitty_remove_virtual_placements(image_id, placement_id);
+
+        log::trace!(
+            "after remove: there are {} placements, {} images, {} memory",
+            self.kitty_img.placements.len(),
+            self.kitty_img.id_to_data.len(),
+            self.kitty_img.used_memory,
+        );
+    }
+
+    /// Remove the image's regular placement `placement_id`, or all of its
+    /// regular placements for None.
+    fn kitty_remove_regular_placements(&mut self, image_id: u32, placement_id: Option<u32>) {
         if placement_id.is_some() {
             if let Some(info) = self.kitty_img.placements.remove(&(image_id, placement_id)) {
                 log::trace!("removed placement {} {:?}", image_id, placement_id);
@@ -857,14 +891,6 @@ impl TerminalState {
                 }
             }
         }
-        self.kitty_remove_virtual_placements(image_id, placement_id);
-
-        log::trace!(
-            "after remove: there are {} placements, {} images, {} memory",
-            self.kitty_img.placements.len(),
-            self.kitty_img.id_to_data.len(),
-            self.kitty_img.used_memory,
-        );
     }
 
     pub(crate) fn kitty_remove_all_placements(&mut self, delete: bool) {

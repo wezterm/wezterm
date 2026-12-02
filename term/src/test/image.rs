@@ -670,3 +670,38 @@ fn kitty_delete_reaches_placeholders_without_encoded_placement_id() {
         }
     }
 }
+
+/// A regular put without a placement id replaces the image's regular
+/// placements only; its placeholders keep showing, as in kitty.
+#[test]
+fn kitty_regular_put_leaves_placeholders_alone() {
+    let mut term = placeholder_tiles(4, 0, "");
+
+    term.print("\x1b[39m\r\n\x1b_Ga=p,i=42,C=1,c=2,r=1\x1b\\");
+
+    let lines = term.screen().visible_lines();
+    for cell in lines[0].visible_cells().take(2) {
+        assert_eq!(cell.attrs().images().is_some(), true);
+    }
+}
+
+/// A placement id names one placement: a virtual put with the id of a
+/// regular placement replaces it, as in kitty.
+#[test]
+fn kitty_virtual_put_replaces_the_regular_placement_it_names() {
+    let mut term = TestTerm::new(4, 10, 0);
+    let seq = format!("\x1b_Ga=t,i=42,t=d,f=100;{}\x1b\\", TINY_PNG_BASE64);
+    term.print(seq.as_bytes());
+    term.print("\x1b_Ga=p,i=42,p=2,C=1,c=2,r=1\x1b\\");
+    {
+        let lines = term.screen().visible_lines();
+        let cell = lines[0].visible_cells().next().unwrap();
+        assert_eq!(cell.attrs().images().is_some(), true);
+    }
+
+    term.print("\x1b_Ga=p,U=1,i=42,p=2,c=2,r=1\x1b\\");
+
+    let lines = term.screen().visible_lines();
+    let cell = lines[0].visible_cells().next().unwrap();
+    assert_eq!(cell.attrs().images().is_none(), true);
+}
