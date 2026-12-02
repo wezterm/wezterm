@@ -645,10 +645,11 @@ impl KittyImagePlacement {
                 _ => return None,
             },
             z_index: geti(keys, "z"),
-            unicode_placeholder: match get(keys, "U") {
-                None | Some("0") => false,
-                Some("1") => true,
-                _ => return None,
+            // Kitty reads U as a number and treats any non-zero value as set
+            unicode_placeholder: match get(keys, "U").map(str::parse::<u32>) {
+                None => false,
+                Some(Ok(value)) => value != 0,
+                Some(Err(_)) => return None,
             },
         })
     }
@@ -1236,6 +1237,19 @@ mod test {
     #[cfg(not(feature = "std"))]
     use alloc::format;
     use k9::assert_equal as assert_eq;
+
+    #[test]
+    fn kitty_unicode_placeholder_key() {
+        let placeholder = |apc: &str| match KittyImage::parse_apc(apc.as_bytes()) {
+            Some(KittyImage::Display { placement, .. }) => Some(placement.unicode_placeholder),
+            _ => None,
+        };
+        assert_eq!(placeholder("Ga=p,i=1"), Some(false));
+        assert_eq!(placeholder("Ga=p,i=1,U=0"), Some(false));
+        assert_eq!(placeholder("Ga=p,i=1,U=1"), Some(true));
+        assert_eq!(placeholder("Ga=p,i=1,U=2"), Some(true));
+        assert_eq!(placeholder("Ga=p,i=1,U=x"), None);
+    }
 
     #[test]
     fn kitty_payload() {
