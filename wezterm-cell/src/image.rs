@@ -783,6 +783,20 @@ mod grid_fit_test {
         assert_eq!(last.bottom_right, TextureCoordinate::new_f32(1., 1.));
     }
 
+    /// Degenerate sizes draw nothing rather than reach a NaN.
+    #[test]
+    fn degenerate_sizes_draw_nothing() {
+        let top_left = TextureCoordinate::new_f32(0., 0.);
+        let bottom_right = TextureCoordinate::new_f32(1., 1.);
+        for (image, cell) in [
+            ((0., 10.), (10., 20.)),
+            ((10., 10.), (0., 20.)),
+            ((10., 10.), (10., 0.)),
+        ] {
+            assert_eq!(fit_tile_to_grid(top_left, bottom_right, image, cell), None);
+        }
+    }
+
     /// A tile kept for a position outside the grid draws nothing.
     #[test]
     fn position_outside_the_grid_draws_nothing() {
