@@ -355,20 +355,22 @@ impl super::TermWindow {
     fn find_window_at_screen_coords(
         &self,
         screen_coords: ::window::ScreenPoint,
+        prefer_self: bool,
     ) -> Option<(::window::Window, ::window::ScreenRect)> {
         let fe = crate::frontend::front_end();
-        let mut self_match = None;
+        let mut fallback = None;
         for gui_win in fe.gui_windows() {
             if let Some(rect) = gui_win.window.get_window_screen_rect() {
                 if rect.contains(screen_coords) {
-                    if gui_win.mux_window_id != self.mux_window_id {
+                    let is_self = gui_win.mux_window_id == self.mux_window_id;
+                    if (prefer_self && is_self) || (!prefer_self && !is_self) {
                         return Some((gui_win.window, rect));
                     }
-                    self_match = Some((gui_win.window, rect));
+                    fallback = Some((gui_win.window, rect));
                 }
             }
         }
-        self_match
+        fallback
     }
 
     fn drag_pane_title_bar(
@@ -382,7 +384,8 @@ impl super::TermWindow {
         self.dragging.replace((item, start_event));
         context.set_cursor(Some(CursorIcon::Grabbing));
 
-        let hovered = self.find_window_at_screen_coords(event.screen_coords);
+        let prefer_self = self.get_panes_to_render().len() > 1;
+        let hovered = self.find_window_at_screen_coords(event.screen_coords, prefer_self);
         let new_win = hovered.as_ref().map(|(w, _)| w.clone());
 
         if self.pane_drag_last_window.as_ref() != new_win.as_ref() {
@@ -427,7 +430,10 @@ impl super::TermWindow {
             return;
         }
 
-        if let Some((target_win, rect)) = self.find_window_at_screen_coords(event.screen_coords) {
+        let prefer_self = self.get_panes_to_render().len() > 1;
+        if let Some((target_win, rect)) =
+            self.find_window_at_screen_coords(event.screen_coords, prefer_self)
+        {
             let local_x = (event.screen_coords.x - rect.origin.x) as f32;
             let local_y = (event.screen_coords.y - rect.origin.y) as f32;
             target_win.notify(TermWindowNotif::PaneDragDrop {

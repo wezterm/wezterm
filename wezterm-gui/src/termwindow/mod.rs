@@ -1413,32 +1413,43 @@ impl TermWindow {
                 );
                 window.invalidate();
                 if let Some(target) = target {
-                    let split_req =
-                        crate::termwindow::pane_drag::drop_edge_to_split_request(target.edge);
-                    let win = window.clone();
-                    promise::spawn::spawn(async move {
-                        let mux = Mux::get();
-                        if let Err(err) = mux
-                            .split_pane(
-                                target.target_pane_id,
-                                split_req,
-                                SplitSource::MovePane(src_pane_id),
-                                SpawnTabDomain::CurrentPaneDomain,
-                            )
-                            .await
+                    if target.edge == crate::termwindow::pane_drag::PaneDropEdge::Center {
+                        if let Some(tab) = Mux::get().get_active_tab_for_window(self.mux_window_id)
                         {
-                            log::error!(
-                                "failed to move pane {} onto {}: {err:#}",
-                                src_pane_id,
-                                target.target_pane_id
-                            );
-                        } else {
-                            let _ = mux.focus_pane_and_containing_tab(src_pane_id);
-                            win.invalidate();
-                            win.focus();
+                            if tab.swap_panes(src_pane_id, target.target_pane_id) {
+                                self.sync_tab_custom_font_pane_sizes(&tab);
+                                window.invalidate();
+                                window.focus();
+                            }
                         }
-                    })
-                    .detach();
+                    } else if let Some(split_req) =
+                        crate::termwindow::pane_drag::drop_edge_to_split_request(target.edge)
+                    {
+                        let win = window.clone();
+                        promise::spawn::spawn(async move {
+                            let mux = Mux::get();
+                            if let Err(err) = mux
+                                .split_pane(
+                                    target.target_pane_id,
+                                    split_req,
+                                    SplitSource::MovePane(src_pane_id),
+                                    SpawnTabDomain::CurrentPaneDomain,
+                                )
+                                .await
+                            {
+                                log::error!(
+                                    "failed to move pane {} onto {}: {err:#}",
+                                    src_pane_id,
+                                    target.target_pane_id
+                                );
+                            } else {
+                                let _ = mux.focus_pane_and_containing_tab(src_pane_id);
+                                win.invalidate();
+                                win.focus();
+                            }
+                        })
+                        .detach();
+                    }
                 }
             }
             TermWindowNotif::ClearPaneDragTarget => {

@@ -720,6 +720,15 @@ impl Tab {
             .swap_active_with_index(pane_index, keep_focus)
     }
 
+    /// Swap the positions of two panes within this tab.
+    pub fn swap_panes(&self, src_pane_id: PaneId, dst_pane_id: PaneId) -> bool {
+        let swapped = self.inner.lock().swap_panes(src_pane_id, dst_pane_id);
+        if swapped {
+            Mux::try_get().map(|mux| mux.notify(MuxNotification::TabResized(self.tab_id)));
+        }
+        swapped
+    }
+
     /// Computes the size of the pane that would result if the specified
     /// pane was split in a particular direction.
     /// The intent is to call this prior to spawning the new pane so that
@@ -1773,17 +1782,21 @@ impl TabInner {
     }
 
     fn advise_focus_change(&mut self, prior: Option<Arc<dyn Pane>>) {
-        let mux = Mux::get();
+        let mux = Mux::try_get();
         let current = self.get_active_pane();
         match (prior, current) {
             (Some(prior), Some(current)) if prior.pane_id() != current.pane_id() => {
                 prior.focus_changed(false);
                 current.focus_changed(true);
-                mux.notify(MuxNotification::PaneFocused(current.pane_id()));
+                if let Some(mux) = mux {
+                    mux.notify(MuxNotification::PaneFocused(current.pane_id()));
+                }
             }
             (None, Some(current)) => {
                 current.focus_changed(true);
-                mux.notify(MuxNotification::PaneFocused(current.pane_id()));
+                if let Some(mux) = mux {
+                    mux.notify(MuxNotification::PaneFocused(current.pane_id()));
+                }
             }
             (Some(prior), None) => {
                 prior.focus_changed(false);
@@ -1864,6 +1877,66 @@ impl TabInner {
             self.advise_focus_change(Some(pane));
         }
         None
+    }
+
+    fn swap_panes(&mut self, src_pane_id: PaneId, dst_pane_id: PaneId) -> bool {
+        if src_pane_id == dst_pane_id || self.zoomed.is_some() {
+            return false;
+        }
+
+        let panes = self.iter_panes_ignoring_zoom();
+        let src_idx = panes
+            .iter()
+            .find(|p| p.pane.pane_id() == src_pane_id)
+            .map(|p| p.index);
+        let dst_idx = panes
+            .iter()
+            .find(|p| p.pane.pane_id() == dst_pane_id)
+            .map(|p| p.index);
+        let (Some(src_idx), Some(dst_idx)) = (src_idx, dst_idx) else {
+            return false;
+        };
+
+        let prior = self.get_active_pane();
+
+        let mut cursor = self.pane.take().unwrap().cursor();
+        match cursor.go_to_nth_leaf(dst_idx) {
+            Ok(c) => cursor = c,
+            Err(c) => {
+                self.pane.replace(c.tree());
+                return false;
+            }
+        }
+        let mut swapped_pane = Arc::clone(cursor.leaf_mut().unwrap());
+
+        cursor = cursor.tree().cursor();
+        match cursor.go_to_nth_leaf(src_idx) {
+            Ok(c) => cursor = c,
+            Err(c) => {
+                self.pane.replace(c.tree());
+                return false;
+            }
+        }
+        std::mem::swap(&mut swapped_pane, cursor.leaf_mut().unwrap());
+
+        cursor = cursor.tree().cursor();
+        match cursor.go_to_nth_leaf(dst_idx) {
+            Ok(c) => cursor = c,
+            Err(c) => {
+                self.pane.replace(c.tree());
+                return false;
+            }
+        }
+        *cursor.leaf_mut().unwrap() = swapped_pane;
+        self.pane.replace(cursor.tree());
+
+        let size = self.size;
+        apply_sizes_from_splits(self.pane.as_mut().unwrap(), &size);
+
+        self.active = dst_idx;
+        self.recency.tag(dst_idx);
+        self.advise_focus_change(prior);
+        true
     }
 
     fn compute_split_size(
@@ -2524,5 +2597,37 @@ mod test {
     #[test]
     fn tab_is_send_and_sync() {
         assert!(is_send_and_sync::<Tab>());
+    }
+
+    #[test]
+    fn swap_panes_swaps_positions_and_focus() {
+        let size = TerminalSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 600,
+            dpi: 96,
+        };
+        let tab = Tab::new(&size);
+        tab.assign_pane(&FakePane::new(10, size));
+        let split_size = tab
+            .compute_split_size(0, SplitRequest::default())
+            .unwrap()
+            .second;
+        tab.split_and_insert(0, SplitRequest::default(), FakePane::new(20, split_size))
+            .unwrap();
+
+        let panes = tab.iter_panes();
+        assert_eq!(panes[0].pane.pane_id(), 10);
+        assert_eq!(panes[1].pane.pane_id(), 20);
+        assert!(!tab.swap_panes(10, 10));
+        assert!(!tab.swap_panes(10, 999));
+
+        assert!(tab.swap_panes(10, 20));
+        let panes = tab.iter_panes();
+        assert_eq!(panes[0].pane.pane_id(), 20);
+        assert!(!panes[0].is_active);
+        assert_eq!(panes[1].pane.pane_id(), 10);
+        assert!(panes[1].is_active);
     }
 }

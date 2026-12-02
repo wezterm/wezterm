@@ -12,6 +12,7 @@ pub enum PaneDropEdge {
     Right,
     Top,
     Bottom,
+    Center,
 }
 
 #[derive(Clone, Debug)]
@@ -22,11 +23,20 @@ pub struct PaneDropTarget {
     pub highlight_rect: RectF,
 }
 
-pub fn compute_drop_edge(local_x: f32, local_y: f32, pane_rect: RectF) -> PaneDropEdge {
+pub fn compute_drop_edge(
+    local_x: f32,
+    local_y: f32,
+    pane_rect: RectF,
+    allow_swap: bool,
+) -> PaneDropEdge {
     let w = pane_rect.width().max(1.0);
     let h = pane_rect.height().max(1.0);
     let nx = ((local_x - pane_rect.min_x()) / w).clamp(0.0, 1.0);
     let ny = ((local_y - pane_rect.min_y()) / h).clamp(0.0, 1.0);
+
+    if allow_swap && (0.25..=0.75).contains(&nx) && (0.25..=0.75).contains(&ny) {
+        return PaneDropEdge::Center;
+    }
 
     let d_left = nx;
     let d_right = 1.0 - nx;
@@ -63,22 +73,35 @@ pub fn compute_drop_highlight_rect(pane_rect: RectF, edge: PaneDropEdge) -> Rect
             pane_rect.width(),
             half_h,
         ),
+        PaneDropEdge::Center => {
+            if pane_rect.width() > 16.0 && pane_rect.height() > 16.0 {
+                euclid::rect(
+                    pane_rect.min_x() + 4.0,
+                    pane_rect.min_y() + 4.0,
+                    pane_rect.width() - 8.0,
+                    pane_rect.height() - 8.0,
+                )
+            } else {
+                pane_rect
+            }
+        }
     }
 }
 
-pub fn drop_edge_to_split_request(edge: PaneDropEdge) -> SplitRequest {
+pub fn drop_edge_to_split_request(edge: PaneDropEdge) -> Option<SplitRequest> {
     let (direction, target_is_second) = match edge {
         PaneDropEdge::Left => (SplitDirection::Horizontal, false),
         PaneDropEdge::Right => (SplitDirection::Horizontal, true),
         PaneDropEdge::Top => (SplitDirection::Vertical, false),
         PaneDropEdge::Bottom => (SplitDirection::Vertical, true),
+        PaneDropEdge::Center => return None,
     };
-    SplitRequest {
+    Some(SplitRequest {
         direction,
         target_is_second,
         top_level: false,
         size: SplitSize::Percent(50),
-    }
+    })
 }
 
 fn distance_sq_to_rect(x: f32, y: f32, rect: RectF) -> f32 {
@@ -163,7 +186,8 @@ impl TermWindow {
             return None;
         }
 
-        let edge = compute_drop_edge(local_x, local_y, best.1);
+        let allow_swap = panes.iter().any(|p| p.pane.pane_id() == src_pane_id);
+        let edge = compute_drop_edge(local_x, local_y, best.1, allow_swap);
         let highlight_rect = compute_drop_highlight_rect(best.1, edge);
         Some(PaneDropTarget {
             src_pane_id,
@@ -275,12 +299,21 @@ impl TermWindow {
         let dimensions = self.dimensions;
         let gl_state = self.render_state.as_ref().unwrap();
 
+        let (border_color, bg_color) = match target.edge {
+            PaneDropEdge::Center => (
+                LinearRgba::with_components(0.30, 0.95, 0.65, 0.95),
+                LinearRgba::with_components(0.20, 0.80, 0.55, 0.28),
+            ),
+            _ => (
+                LinearRgba::with_components(0.40, 0.75, 1.0, 0.95),
+                LinearRgba::with_components(0.25, 0.55, 0.95, 0.28),
+            ),
+        };
+
         let element = Element::new(&font, ElementContent::Children(vec![]))
             .colors(ElementColors {
-                border: BorderColor::new(
-                    LinearRgba::with_components(0.40, 0.75, 1.0, 0.95).into(),
-                ),
-                bg: LinearRgba::with_components(0.25, 0.55, 0.95, 0.28).into(),
+                border: BorderColor::new(border_color.into()),
+                bg: bg_color.into(),
                 text: LinearRgba::TRANSPARENT.into(),
             })
             .border(BoxDimension::new(Dimension::Pixels(border_px)))
@@ -318,16 +351,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_drop_edge_selects_nearest_quadrant() {
+    fn compute_drop_edge_selects_nearest_quadrant_and_center() {
         let rect: RectF = euclid::rect(100.0, 200.0, 400.0, 300.0);
-        assert_eq!(compute_drop_edge(120.0, 350.0, rect), PaneDropEdge::Left);
-        assert_eq!(compute_drop_edge(480.0, 350.0, rect), PaneDropEdge::Right);
-        assert_eq!(compute_drop_edge(300.0, 210.0, rect), PaneDropEdge::Top);
-        assert_eq!(compute_drop_edge(300.0, 490.0, rect), PaneDropEdge::Bottom);
+        assert_eq!(compute_drop_edge(120.0, 350.0, rect, true), PaneDropEdge::Left);
+        assert_eq!(compute_drop_edge(480.0, 350.0, rect, true), PaneDropEdge::Right);
+        assert_eq!(compute_drop_edge(300.0, 210.0, rect, true), PaneDropEdge::Top);
+        assert_eq!(compute_drop_edge(300.0, 490.0, rect, true), PaneDropEdge::Bottom);
+        assert_eq!(compute_drop_edge(300.0, 350.0, rect, true), PaneDropEdge::Center);
+        assert_ne!(compute_drop_edge(300.0, 350.0, rect, false), PaneDropEdge::Center);
     }
 
     #[test]
-    fn compute_drop_highlight_rect_splits_pane_in_half() {
+    fn compute_drop_highlight_rect_splits_pane_or_highlights_center() {
         let rect: RectF = euclid::rect(100.0, 200.0, 400.0, 300.0);
         assert_eq!(
             compute_drop_highlight_rect(rect, PaneDropEdge::Left),
@@ -345,45 +380,50 @@ mod tests {
             compute_drop_highlight_rect(rect, PaneDropEdge::Bottom),
             euclid::rect(100.0, 350.0, 400.0, 150.0)
         );
+        assert_eq!(
+            compute_drop_highlight_rect(rect, PaneDropEdge::Center),
+            euclid::rect(104.0, 204.0, 392.0, 292.0)
+        );
     }
 
     #[test]
     fn drop_edge_maps_to_expected_split_request() {
         assert_eq!(
             drop_edge_to_split_request(PaneDropEdge::Left),
-            SplitRequest {
+            Some(SplitRequest {
                 direction: SplitDirection::Horizontal,
                 target_is_second: false,
                 top_level: false,
                 size: SplitSize::Percent(50),
-            }
+            })
         );
         assert_eq!(
             drop_edge_to_split_request(PaneDropEdge::Right),
-            SplitRequest {
+            Some(SplitRequest {
                 direction: SplitDirection::Horizontal,
                 target_is_second: true,
                 top_level: false,
                 size: SplitSize::Percent(50),
-            }
+            })
         );
         assert_eq!(
             drop_edge_to_split_request(PaneDropEdge::Top),
-            SplitRequest {
+            Some(SplitRequest {
                 direction: SplitDirection::Vertical,
                 target_is_second: false,
                 top_level: false,
                 size: SplitSize::Percent(50),
-            }
+            })
         );
         assert_eq!(
             drop_edge_to_split_request(PaneDropEdge::Bottom),
-            SplitRequest {
+            Some(SplitRequest {
                 direction: SplitDirection::Vertical,
                 target_is_second: true,
                 top_level: false,
                 size: SplitSize::Percent(50),
-            }
+            })
         );
+        assert_eq!(drop_edge_to_split_request(PaneDropEdge::Center), None);
     }
 }
