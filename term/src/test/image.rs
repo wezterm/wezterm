@@ -649,3 +649,24 @@ fn kitty_retransmit_leaves_regular_placements_alone() {
     assert_ne!(hash_at(&term, 2), printed);
     assert_eq!(hash_at(&term, 1), printed);
 }
+
+/// Placeholders that encode no placement id resolve to a placement that has
+/// one; deleting that placement must detach their tiles too.
+#[test]
+fn kitty_delete_reaches_placeholders_without_encoded_placement_id() {
+    for delete in [
+        "\x1b_Ga=d,d=i,i=42,p=5\x1b\\",
+        "\x1b_Ga=d,d=i,i=42\x1b\\",
+        "\x1b_Ga=d\x1b\\",
+    ] {
+        let mut term = placeholder_tiles(3, 0, ",p=5");
+        assert_eq!(tile_left(&term.screen().visible_lines()[0], 1), 0.5);
+
+        term.print(delete);
+
+        let lines = term.screen().visible_lines();
+        for cell in lines[0].visible_cells().take(2) {
+            assert_eq!(cell.attrs().images().is_none(), true);
+        }
+    }
+}

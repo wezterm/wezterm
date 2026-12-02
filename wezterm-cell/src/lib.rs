@@ -384,11 +384,22 @@ impl CellAttributes {
     }
 
     pub fn detach_image_with_placement(&mut self, image_id: u32, placement_id: Option<u32>) {
-        if let Some(fat) = self.fat.as_mut() {
-            fat.image
-                .retain(|im| !im.matches_placement(image_id, placement_id));
-        }
+        self.retain_images(|im| !im.matches_placement(image_id, placement_id));
+    }
+
+    /// Keep only the attached images for which `keep` returns true.
+    /// Returns true if any were detached.
+    pub fn retain_images(&mut self, mut keep: impl FnMut(&ImageCell) -> bool) -> bool {
+        let detached = match self.fat.as_mut() {
+            Some(fat) => {
+                let before = fat.image.len();
+                fat.image.retain(|im| keep(im));
+                fat.image.len() != before
+            }
+            None => false,
+        };
         self.deallocate_fat_attributes_if_none();
+        detached
     }
 
     /// The attached images, for adjusting in place. Changing their z-index

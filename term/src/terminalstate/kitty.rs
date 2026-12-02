@@ -767,16 +767,42 @@ impl TerminalState {
             .collect()
     }
 
-    /// Detach a virtual placement from the rows its placeholders were
-    /// printed on, wherever those rows are now.
-    fn kitty_remove_virtual_placement_from_model(
-        &mut self,
-        image_id: u32,
-        placement_id: Option<u32>,
-    ) {
-        for info in self.kitty_placeholder_extents(image_id) {
-            self.kitty_remove_placement_from_model(image_id, placement_id, info);
+    /// Remove the image's virtual placement `placement_id`, or all of its
+    /// virtual placements for None, and detach the placeholder tiles that
+    /// resolved to them, wherever their rows are now. A placeholder that
+    /// encodes no placement id resolves to a placement with one, so tiles
+    /// are matched by what they resolved to, not by the id they carry.
+    fn kitty_remove_virtual_placements(&mut self, image_id: u32, placement_id: Option<u32>) {
+        let before = self.kitty_img.virtual_placements.clone();
+        let removed: Vec<Option<u32>> = before
+            .keys()
+            .filter(|(id, p)| *id == image_id && (placement_id.is_none() || *p == placement_id))
+            .map(|(_, p)| *p)
+            .collect();
+        if removed.is_empty() {
+            return;
         }
+        for p in &removed {
+            self.kitty_img.virtual_placements.remove(&(image_id, *p));
+        }
+        let resolved_to_removed = |tile: &ImageCell| {
+            tile.fits_to_grid()
+                && tile.image_id() == Some(image_id)
+                && resolve_virtual_placement(&before, image_id, tile.placement_id())
+                    .map_or(false, |(p, _)| removed.contains(&p))
+        };
+        for info in self.kitty_placeholder_extents(image_id) {
+            self.kitty_update_placement_lines(&info, |line| {
+                let mut detached = false;
+                for c in line.cells_mut() {
+                    detached |= c
+                        .attrs_mut()
+                        .retain_images(|tile| !resolved_to_removed(tile));
+                }
+                detached
+            });
+        }
+        self.kitty_forget_unused_placeholder_rows(image_id);
     }
 
     /// Once an image has no virtual placements left, no placeholder can
@@ -818,14 +844,6 @@ impl TerminalState {
                 log::trace!("removed placement {} {:?}", image_id, placement_id);
                 self.kitty_remove_placement_from_model(image_id, placement_id, info);
             }
-            if self
-                .kitty_img
-                .virtual_placements
-                .remove(&(image_id, placement_id))
-                .is_some()
-            {
-                self.kitty_remove_virtual_placement_from_model(image_id, placement_id);
-            }
         } else {
             let mut to_clear = vec![];
             for (id, p) in self.kitty_img.placements.keys() {
@@ -838,19 +856,8 @@ impl TerminalState {
                     self.kitty_remove_placement_from_model(image_id, p, info);
                 }
             }
-
-            let mut to_clear = vec![];
-            for (id, p) in self.kitty_img.virtual_placements.keys() {
-                if *id == image_id {
-                    to_clear.push(*p);
-                }
-            }
-            for p in to_clear.into_iter() {
-                self.kitty_img.virtual_placements.remove(&(image_id, p));
-                self.kitty_remove_virtual_placement_from_model(image_id, p);
-            }
         }
-        self.kitty_forget_unused_placeholder_rows(image_id);
+        self.kitty_remove_virtual_placements(image_id, placement_id);
 
         log::trace!(
             "after remove: there are {} placements, {} images, {} memory",
@@ -864,9 +871,14 @@ impl TerminalState {
         for ((image_id, p), info) in std::mem::take(&mut self.kitty_img.placements).into_iter() {
             self.kitty_remove_placement_from_model(image_id, p, info);
         }
-        for ((image_id, p), _) in std::mem::take(&mut self.kitty_img.virtual_placements).into_iter()
-        {
-            self.kitty_remove_virtual_placement_from_model(image_id, p);
+        let images: HashSet<u32> = self
+            .kitty_img
+            .virtual_placements
+            .keys()
+            .map(|(id, _)| *id)
+            .collect();
+        for image_id in images {
+            self.kitty_remove_virtual_placements(image_id, None);
         }
         self.kitty_img.placeholder_rows.clear();
         if delete {
