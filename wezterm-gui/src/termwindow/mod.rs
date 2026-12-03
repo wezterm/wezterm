@@ -1342,6 +1342,7 @@ impl TermWindow {
                 }
                 MuxNotification::PaneRemoved(pane_id) => {
                     self.pane_state.borrow_mut().remove(&pane_id);
+                    crate::termwindow::pane_drag::clear_custom_pane_title(pane_id);
                 }
                 MuxNotification::PaneAdded(_)
                 | MuxNotification::WorkspaceRenamed { .. }

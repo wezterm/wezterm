@@ -507,8 +507,14 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => {
                 focus_clicked_pane(self);
-                self.dragging = Some((item, event));
-                context.set_cursor(Some(CursorIcon::Grabbing));
+                if self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2) {
+                    let modal = crate::termwindow::pane_drag::PaneRenameModal::new(pane_id);
+                    self.set_modal(Rc::new(modal));
+                    context.set_cursor(Some(CursorIcon::Text));
+                } else {
+                    self.dragging = Some((item, event));
+                    context.set_cursor(Some(CursorIcon::Grabbing));
+                }
             }
             WMEK::Press(MousePress::Right) => {
                 focus_clicked_pane(self);

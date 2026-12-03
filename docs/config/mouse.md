@@ -193,8 +193,9 @@ return config
 
 ## Pane Titlebar Dragging
 
-When [`show_pane_title_bar`](lua/config/show_pane_title_bar.md) is enabled (the default), each pane displays a compact 1-row titlebar (`:: <title>`) at the top that acts as a live drag handle and quick menu bar:
+When [`show_pane_title_bar`](lua/config/show_pane_title_bar.md) is enabled (the default), each pane displays a compact 1-row titlebar (`:: <title>`) at the top with its pane ID (`#<pane_id>`) shown on the rightmost side:
 
+* **Double-click titlebar**: Opens an inline rename prompt over the bar to set a custom name for that pane (`Enter` to save; empty + `Enter` reverts to the shell's dynamic title; `Esc` cancels).
 * **Swap panes within the same window**: Drag a pane's titlebar over the center (`25%–75%`) of another pane in the same window. A **green/teal** full-pane highlight appears; releasing swaps the two panes in place.
 * **Rearrange or migrate onto an edge**: Drag a pane's titlebar near the **top**, **bottom**, **left**, or **right** edge of another pane in the same window or in another WezTerm window. A **blue** half-pane highlight previews the split; releasing moves and splits the pane there.
 * **Pop out to a new window**: Drag a pane from a multi-pane window and release outside all WezTerm windows to move it into a new window at the drop location (if it is already the sole pane in its window, the window itself is repositioned).

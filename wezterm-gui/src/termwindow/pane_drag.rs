@@ -1,10 +1,206 @@
 use crate::termwindow::box_model::*;
+use crate::termwindow::modal::Modal;
 use crate::termwindow::{DimensionContext, TermWindow, UIItemType};
-use ::window::RectF;
+use ::window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
 use config::Dimension;
 use mux::pane::PaneId;
 use mux::tab::{PositionedPane, SplitDirection, SplitRequest, SplitSize};
+use std::cell::{Ref, RefCell};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use wezterm_term::{KeyCode, KeyModifiers};
 use window::color::LinearRgba;
+
+lazy_static::lazy_static! {
+    static ref CUSTOM_PANE_TITLES: Mutex<HashMap<PaneId, String>> = Mutex::new(HashMap::new());
+}
+
+pub fn get_custom_pane_title(pane_id: PaneId) -> Option<String> {
+    CUSTOM_PANE_TITLES.lock().unwrap().get(&pane_id).cloned()
+}
+
+pub fn set_custom_pane_title(pane_id: PaneId, title: Option<String>) {
+    let mut map = CUSTOM_PANE_TITLES.lock().unwrap();
+    match title.map(|s| s.trim().to_string()) {
+        Some(t) if !t.is_empty() => {
+            map.insert(pane_id, t);
+        }
+        _ => {
+            map.remove(&pane_id);
+        }
+    }
+}
+
+pub fn clear_custom_pane_title(pane_id: PaneId) {
+    CUSTOM_PANE_TITLES.lock().unwrap().remove(&pane_id);
+}
+
+pub struct PaneRenameModal {
+    pane_id: PaneId,
+    input: RefCell<String>,
+    element: RefCell<Option<Vec<ComputedElement>>>,
+}
+
+impl PaneRenameModal {
+    pub fn new(pane_id: PaneId) -> Self {
+        let initial = get_custom_pane_title(pane_id).unwrap_or_default();
+        Self {
+            pane_id,
+            input: RefCell::new(initial),
+            element: RefCell::new(None),
+        }
+    }
+
+    fn close(&self, term_window: &mut TermWindow) {
+        term_window.cancel_modal();
+        if let Some(window) = term_window.window.as_ref() {
+            window.set_cursor(Some(CursorIcon::Default));
+            window.invalidate();
+        }
+    }
+
+    fn compute(
+        &self,
+        term_window: &mut TermWindow,
+    ) -> anyhow::Result<Vec<ComputedElement>> {
+        if term_window.render_state.is_none() {
+            return Ok(vec![]);
+        }
+
+        let bar_height = term_window.pane_title_bar_pixel_height().max(
+            term_window.render_metrics.cell_size.height as f32,
+        );
+        let target_rect: RectF = term_window
+            .get_panes_to_render()
+            .into_iter()
+            .find(|p| p.pane.pane_id() == self.pane_id)
+            .map(|pos| {
+                let r = term_window.pane_pixel_rect(&pos);
+                euclid::rect(r.min_x(), r.min_y(), r.width(), bar_height)
+            })
+            .unwrap_or_else(|| {
+                euclid::rect(
+                    0.0,
+                    0.0,
+                    term_window.dimensions.pixel_width as f32,
+                    bar_height,
+                )
+            });
+
+        let font = term_window.fonts.default_font()?;
+        let metrics = term_window.render_metrics;
+        let dimensions = term_window.dimensions;
+        let gl_state = term_window.render_state.as_ref().unwrap();
+
+        let label = format!(" Rename #{}: {}_", self.pane_id, self.input.borrow());
+        let element = Element::new(&font, ElementContent::Text(label))
+            .colors(ElementColors {
+                border: BorderColor::new(
+                    LinearRgba::with_components(0.40, 0.75, 1.0, 1.0).into(),
+                ),
+                bg: LinearRgba::with_components(0.14, 0.22, 0.34, 1.0).into(),
+                text: LinearRgba::with_components(1.0, 1.0, 1.0, 1.0).into(),
+            })
+            .border(BoxDimension::new(Dimension::Pixels(1.0)))
+            .min_width(Some(Dimension::Pixels((target_rect.width() - 2.0).max(0.0))))
+            .max_width(Some(Dimension::Pixels(target_rect.width())));
+
+        let mut computed = term_window.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: dimensions.dpi as f32,
+                    pixel_max: bar_height,
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: dimensions.dpi as f32,
+                    pixel_max: dimensions.pixel_width as f32,
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0.0, 0.0, target_rect.width(), bar_height),
+                metrics: &metrics,
+                gl_state,
+                zindex: 100,
+            },
+            &element,
+        )?;
+        computed.translate(euclid::vec2(target_rect.min_x(), target_rect.min_y()));
+        Ok(vec![computed])
+    }
+}
+
+impl Modal for PaneRenameModal {
+    fn mouse_event(&self, event: MouseEvent, term_window: &mut TermWindow) -> anyhow::Result<bool> {
+        let _ = self.computed_element(term_window)?;
+        match event.kind {
+            WMEK::Press(MousePress::Left) | WMEK::Press(MousePress::Right) => {
+                let pt = euclid::point2(event.coords.x as f32, event.coords.y as f32);
+                let inside = self
+                    .element
+                    .borrow()
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .map(|e| e.bounds.contains(pt))
+                    .unwrap_or(false);
+                if !inside {
+                    self.close(term_window);
+                }
+            }
+            WMEK::Release(_) => {}
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    fn key_down(
+        &self,
+        key: KeyCode,
+        mods: KeyModifiers,
+        term_window: &mut TermWindow,
+    ) -> anyhow::Result<bool> {
+        match (key, mods) {
+            (KeyCode::Escape, KeyModifiers::NONE) | (KeyCode::Char('g'), KeyModifiers::CTRL) => {
+                self.close(term_window);
+                return Ok(true);
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let text = self.input.borrow().clone();
+                set_custom_pane_title(self.pane_id, Some(text));
+                self.close(term_window);
+                return Ok(true);
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) => {
+                self.input.borrow_mut().pop();
+            }
+            (KeyCode::Char('u'), KeyModifiers::CTRL) => {
+                self.input.borrow_mut().clear();
+            }
+            (KeyCode::Char(c), KeyModifiers::NONE) | (KeyCode::Char(c), KeyModifiers::SHIFT) => {
+                self.input.borrow_mut().push(c);
+            }
+            _ => return Ok(false),
+        }
+        term_window.invalidate_modal();
+        Ok(true)
+    }
+
+    fn computed_element(
+        &self,
+        term_window: &mut TermWindow,
+    ) -> anyhow::Result<Ref<'_, [ComputedElement]>> {
+        if self.element.borrow().is_none() {
+            let elements = self.compute(term_window)?;
+            self.element.borrow_mut().replace(elements);
+        }
+        Ok(Ref::map(self.element.borrow(), |v| {
+            v.as_ref().unwrap().as_slice()
+        }))
+    }
+
+    fn reconfigure(&self, _term_window: &mut TermWindow) {
+        self.element.borrow_mut().take();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneDropEdge {
@@ -215,8 +411,9 @@ impl TermWindow {
         for pos in panes {
             let rect = self.pane_pixel_rect(pos);
             let pane_id = pos.pane.pane_id();
-            let title = pos.pane.get_title();
+            let title = get_custom_pane_title(pane_id).unwrap_or_else(|| pos.pane.get_title());
             let label = format!(" :: {title}");
+            let id_label = format!("#{pane_id} ");
 
             let (bg, text) = if pos.is_active {
                 (
@@ -236,7 +433,27 @@ impl TermWindow {
                 text: LinearRgba::with_components(1.0, 1.0, 1.0, 1.0).into(),
             };
 
-            let element = Element::new(&font, ElementContent::Text(label))
+            let title_child = Element::new(&font, ElementContent::Text(label)).colors(ElementColors {
+                border: BorderColor::default(),
+                bg: InheritableColor::Inherited,
+                text: InheritableColor::Inherited,
+            });
+            let id_child = Element::new(&font, ElementContent::Text(id_label))
+                .float(Float::Right)
+                .padding(BoxDimension {
+                    left: Dimension::Cells(1.0),
+                    right: Dimension::Cells(0.25),
+                    top: Dimension::Cells(0.0),
+                    bottom: Dimension::Cells(0.0),
+                })
+                .zindex(1)
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: InheritableColor::Inherited,
+                    text: InheritableColor::Inherited,
+                });
+
+            let element = Element::new(&font, ElementContent::Children(vec![title_child, id_child]))
                 .item_type(UIItemType::PaneTitleBar(pane_id))
                 .colors(ElementColors {
                     border: BorderColor::new(
@@ -425,5 +642,26 @@ mod tests {
             })
         );
         assert_eq!(drop_edge_to_split_request(PaneDropEdge::Center), None);
+    }
+
+    #[test]
+    fn custom_pane_title_set_trim_and_clear() {
+        let pane_id = 987_654;
+        clear_custom_pane_title(pane_id);
+        assert_eq!(get_custom_pane_title(pane_id), None);
+
+        set_custom_pane_title(pane_id, Some("  build logs  ".to_string()));
+        assert_eq!(
+            get_custom_pane_title(pane_id),
+            Some("build logs".to_string())
+        );
+
+        // Blank input reverts to dynamic title
+        set_custom_pane_title(pane_id, Some("   ".to_string()));
+        assert_eq!(get_custom_pane_title(pane_id), None);
+
+        set_custom_pane_title(pane_id, Some("server".to_string()));
+        clear_custom_pane_title(pane_id);
+        assert_eq!(get_custom_pane_title(pane_id), None);
     }
 }
