@@ -4,8 +4,52 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>WezTerm</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>command</string>
+				<string>sh</string>
+				<string>zsh</string>
+				<string>bash</string>
+				<string>fish</string>
+				<string>tool</string>
+			</array>
+			<key>CFBundleTypeIconFile</key>
+			<string>terminal.icns</string>
+			<key>CFBundleTypeName</key>
+			<string>Terminal shell script</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folders</string>
+			<key>CFBundleTypeOSTypes</key>
+			<array>
+				<string>fold</string>
+			</array>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Shell</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.unix-executable</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>wezterm-gui</string>
+	<key>CFBundleIconFile</key>
+	<string>terminal.icns</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.github.wez.wezterm</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -22,87 +66,45 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>CFBundleIconFile</key>
-	<string>terminal.icns</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
-	<key>NSHighResolutionCapable</key>
-	<true/>
-	<key>NSMainNibFile</key>
-	<string></string>
-	<key>NSSupportsAutomaticGraphicsSwitching</key>
-	<true/>
-	<key>CFBundleDisplayName</key>
-	<string>WezTerm</string>
-	<key>NSRequiresAquaSystemAppearance</key>
-	<string>NO</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>An application launched via WezTerm would like to access AppleScript.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>An application launched via WezTerm would like to record system audio.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>An application launched via WezTerm would like to access calendar data.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>An application launched via WezTerm would like to access the camera.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>An application launched via WezTerm wants to access your contacts.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>An application launched via WezTerm would like to access your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>An application launched via WezTerm would like to access your Downloads folder.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>An application launched via WezTerm would like to access the local network.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>An application launched via WezTerm would like to access your location information, even in the background.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>An application launched via WezTerm would like to access your location information.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>An application launched via WezTerm would like to access your location information while active.</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>An application launched via WezTerm would like to record system audio.</string>
+	<key>NSMainNibFile</key>
+	<string></string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>An application launched via WezTerm would like to access your microphone.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>An application launched via WezTerm would like to use speech recognition.</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>An application launched via WezTerm would like to access your reminders.</string>
-	<key>NSDocumentsFolderUsageDescription</key>
-	<string>An application launched via WezTerm would like to access your Documents folder.</string>
-	<key>NSDownloadsFolderUsageDescription</key>
-	<string>An application launched via WezTerm would like to access your Downloads folder.</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<string>NO</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>An application launched via WezTerm would like to use speech recognition.</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
 	<key>NSSystemAdministrationUsageDescription</key>
 	<string>An application launched via WezTerm requires elevated permission.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>An application launched via WezTerm would like to access the local network.</string>
-	<key>CFBundleDocumentTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>Terminal shell script</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleTypeIconFile</key>
-			<string>terminal.icns</string>
-			<key>CFBundleTypeExtensions</key>
-			<array>
-				<string>command</string>
-				<string>sh</string>
-				<string>zsh</string>
-				<string>bash</string>
-				<string>fish</string>
-				<string>tool</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>Folders</string>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleTypeOSTypes</key>
-			<array>
-				<string>fold</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Shell</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>public.unix-executable</string>
-			</array>
-		</dict>
-	</array>
 </dict>
 </plist>
