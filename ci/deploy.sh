@@ -38,6 +38,14 @@ case $OSTYPE in
     cp -r assets/shell-completion $zipdir/WezTerm.app/Contents/Resources
     tic -xe wezterm -o $zipdir/WezTerm.app/Contents/Resources/terminfo termwiz/data/wezterm.terminfo
 
+    # macOS requires dot-separated integers, so 20240203-110809-5046fc22 becomes 20240203.110809
+    if [[ "${TAG_NAME#nightly-}" =~ ^([0-9]{8})-([0-9]{6}) ]] ; then
+      bundle_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+      plist=$zipdir/WezTerm.app/Contents/Info.plist
+      /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $bundle_version" $plist
+      /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bundle_version" $plist
+    fi
+
     for bin in wezterm wezterm-mux-server wezterm-gui strip-ansi-escapes ; do
       # If the user ran a simple `cargo build --release`, then we want to allow
       # a single-arch package to be built
