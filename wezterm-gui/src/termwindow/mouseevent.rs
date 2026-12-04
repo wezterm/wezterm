@@ -654,6 +654,7 @@ impl super::TermWindow {
         capture_mouse: bool,
     ) {
         let mut is_click_to_focus_pane = false;
+        let focused_pane_id = pane.pane_id();
 
         let ClickPosition {
             mut column,
@@ -686,12 +687,12 @@ impl super::TermWindow {
                             is_click_to_focus_pane = true;
                         }
                         WMEK::Move => {
+                            pane = Arc::clone(&pos.pane);
                             if self.config.pane_focus_follows_mouse {
                                 let mux = Mux::get();
                                 mux.get_active_tab_for_window(self.mux_window_id)
                                     .map(|tab| tab.set_active_idx(pos.index));
 
-                                pane = Arc::clone(&pos.pane);
                                 context.invalidate();
                             }
                         }
@@ -759,6 +760,13 @@ impl super::TermWindow {
         } else {
             true
         };
+        let forward_mouse_event = should_forward_terminal_mouse_event(
+            matches!(&event.kind, WMEK::Move),
+            pane.pane_id() == focused_pane_id,
+            self.config.pane_focus_follows_mouse,
+            is_already_captured,
+            capture_mouse,
+        );
 
         log::trace!(
             "is_focused={} allow_action={} event={:?}",
@@ -1031,6 +1039,7 @@ impl super::TermWindow {
 
         if allow_action
             && !(self.config.swallow_mouse_click_on_pane_focus && is_click_to_focus_pane)
+            && forward_mouse_event
         {
             pane.mouse_event(mouse_event).ok();
         }
@@ -1044,10 +1053,55 @@ impl super::TermWindow {
     }
 }
 
+fn should_forward_terminal_mouse_event(
+    is_move: bool,
+    target_is_focused: bool,
+    pane_focus_follows_mouse: bool,
+    is_already_captured: bool,
+    capture_mouse: bool,
+) -> bool {
+    !is_move
+        || target_is_focused
+        || pane_focus_follows_mouse
+        || is_already_captured
+        || capture_mouse
+}
+
 fn mouse_press_to_tmb(press: &MousePress) -> TMB {
     match press {
         MousePress::Left => TMB::Left,
         MousePress::Right => TMB::Right,
         MousePress::Middle => TMB::Middle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_forward_terminal_mouse_event;
+
+    #[test]
+    fn mouse_moves_do_not_leak_from_an_unfocused_pane() {
+        assert!(!should_forward_terminal_mouse_event(
+            true, false, false, false, false,
+        ));
+        assert!(should_forward_terminal_mouse_event(
+            true, true, false, false, false,
+        ));
+        assert!(should_forward_terminal_mouse_event(
+            true, false, true, false, false,
+        ));
+        assert!(should_forward_terminal_mouse_event(
+            true, false, false, true, false,
+        ));
+        assert!(should_forward_terminal_mouse_event(
+            true, false, false, false, true,
+        ));
+    }
+
+    #[test]
+    fn clicks_and_wheel_events_still_reach_the_target_pane() {
+        assert!(should_forward_terminal_mouse_event(
+            false, false, false, false, false,
+        ));
     }
 }
