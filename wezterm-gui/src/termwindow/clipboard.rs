@@ -39,17 +39,28 @@ impl TermWindow {
         promise::spawn::spawn(async move {
             if let Ok(clip) = future.await {
                 window.notify(TermWindowNotif::Apply(Box::new(move |myself| {
-                    if let Some(pane) = myself
+                    let overlay_pane = myself
                         .pane_state(pane_id)
                         .overlay
                         .as_ref()
-                        .map(|overlay| overlay.pane.clone())
-                        .or_else(|| {
-                            let mux = Mux::get();
-                            mux.get_pane(pane_id)
-                        })
-                    {
-                        pane.send_paste(&clip).ok();
+                        .map(|overlay| overlay.pane.clone());
+                    if let Some(overlay_pane) = overlay_pane {
+                        overlay_pane.send_paste(&clip).ok();
+                    } else {
+                        let targets = Mux::get().broadcast_targets(pane_id);
+                        if targets.is_empty() {
+                            if let Some(pane) = myself
+                                .get_active_pane_or_overlay()
+                                .filter(|p| p.pane_id() == pane_id)
+                            {
+                                pane.send_paste(&clip).ok();
+                            }
+                        } else {
+                            for target in targets {
+                                target.send_paste(&clip).ok();
+                                myself.maybe_scroll_to_bottom_for_input(&target);
+                            }
+                        }
                     }
                 })));
             }

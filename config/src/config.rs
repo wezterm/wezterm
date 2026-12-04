@@ -11,7 +11,8 @@ use crate::font::{
 };
 use crate::frontend::FrontEndSelection;
 use crate::keyassignment::{
-    KeyAssignment, KeyTable, KeyTableEntry, KeyTables, MouseEventTrigger, SpawnCommand,
+    BroadcastMode, KeyAssignment, KeyTable, KeyTableEntry, KeyTables, MouseEventTrigger,
+    SpawnCommand,
 };
 use crate::keys::{Key, LeaderKey, Mouse};
 use crate::lua::make_lua_context;
@@ -915,6 +916,42 @@ pub struct Config {
     /// that can be dragged to move panes within or across windows.
     #[dynamic(default = "default_true")]
     pub show_pane_title_bar: bool,
+
+    /// Default broadcast mode for grouped terminal input (`"Off"`, `"Group"`, or `"All"`).
+    #[dynamic(default)]
+    pub broadcast_default: BroadcastMode,
+
+    /// When true, splitting a pane causes the new pane to inherit the active pane's group.
+    #[dynamic(default)]
+    pub split_to_group: bool,
+
+    /// When true, empty terminal groups are automatically removed when their last pane closes.
+    #[dynamic(default = "default_true")]
+    pub autoclean_groups: bool,
+
+    /// Foreground color for the pane titlebar when it is the active broadcaster.
+    #[dynamic(default = "default_pane_title_transmit_fg_color")]
+    pub pane_title_transmit_fg_color: RgbaColor,
+
+    /// Background color for the pane titlebar when it is the active broadcaster.
+    #[dynamic(default = "default_pane_title_transmit_bg_color")]
+    pub pane_title_transmit_bg_color: RgbaColor,
+
+    /// Foreground color for the pane titlebar when it receives broadcast input from the active pane.
+    #[dynamic(default = "default_pane_title_receive_fg_color")]
+    pub pane_title_receive_fg_color: RgbaColor,
+
+    /// Background color for the pane titlebar when it receives broadcast input from the active pane.
+    #[dynamic(default = "default_pane_title_receive_bg_color")]
+    pub pane_title_receive_bg_color: RgbaColor,
+
+    /// Foreground color for the pane titlebar when it is inactive and not receiving broadcast input.
+    #[dynamic(default = "default_pane_title_inactive_fg_color")]
+    pub pane_title_inactive_fg_color: RgbaColor,
+
+    /// Background color for the pane titlebar when it is inactive and not receiving broadcast input.
+    #[dynamic(default = "default_pane_title_inactive_bg_color")]
+    pub pane_title_inactive_bg_color: RgbaColor,
 }
 impl_lua_conversion_dynamic!(Config);
 
@@ -932,6 +969,30 @@ fn default_ulimit_nproc() -> u64 {
 
 fn default_silence_timeout_seconds() -> u64 {
     10
+}
+
+fn default_pane_title_transmit_fg_color() -> RgbaColor {
+    (0xff, 0xff, 0xff).into()
+}
+
+fn default_pane_title_transmit_bg_color() -> RgbaColor {
+    (0xc8, 0x00, 0x03).into()
+}
+
+fn default_pane_title_receive_fg_color() -> RgbaColor {
+    (0xff, 0xff, 0xff).into()
+}
+
+fn default_pane_title_receive_bg_color() -> RgbaColor {
+    (0x00, 0x76, 0xc9).into()
+}
+
+fn default_pane_title_inactive_fg_color() -> RgbaColor {
+    (0x00, 0x00, 0x00).into()
+}
+
+fn default_pane_title_inactive_bg_color() -> RgbaColor {
+    (0xc0, 0xbe, 0xbf).into()
 }
 
 impl Default for Config {
@@ -2241,5 +2302,28 @@ mod tests {
     fn default_show_pane_title_bar_is_true() {
         let cfg = Config::default();
         assert!(cfg.show_pane_title_bar);
+    }
+
+    #[test]
+    fn default_grouping_config_values() {
+        let cfg = Config::default();
+        assert_eq!(cfg.broadcast_default, BroadcastMode::Group);
+        assert!(!cfg.split_to_group);
+        assert!(cfg.autoclean_groups);
+        assert_eq!(cfg.pane_title_transmit_fg_color, (0xff, 0xff, 0xff).into());
+        assert_eq!(cfg.pane_title_transmit_bg_color, (0xc8, 0x00, 0x03).into());
+        assert_eq!(cfg.pane_title_receive_fg_color, (0xff, 0xff, 0xff).into());
+        assert_eq!(cfg.pane_title_receive_bg_color, (0x00, 0x76, 0xc9).into());
+        assert_eq!(cfg.pane_title_inactive_fg_color, (0x00, 0x00, 0x00).into());
+        assert_eq!(cfg.pane_title_inactive_bg_color, (0xc0, 0xbe, 0xbf).into());
+    }
+
+    #[test]
+    fn broadcast_mode_dynamic_roundtrip() {
+        for mode in [BroadcastMode::Off, BroadcastMode::Group, BroadcastMode::All] {
+            let dyn_val = mode.to_dynamic();
+            let parsed = BroadcastMode::from_dynamic(&dyn_val, Default::default()).unwrap();
+            assert_eq!(parsed, mode);
+        }
     }
 }

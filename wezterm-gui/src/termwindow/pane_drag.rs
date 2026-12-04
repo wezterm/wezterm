@@ -2,9 +2,12 @@ use crate::termwindow::box_model::*;
 use crate::termwindow::modal::Modal;
 use crate::termwindow::{DimensionContext, TermWindow, UIItemType};
 use ::window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
+use config::keyassignment::BroadcastMode;
 use config::Dimension;
+use mux::groups::BroadcastRole;
 use mux::pane::PaneId;
 use mux::tab::{PositionedPane, SplitDirection, SplitRequest, SplitSize};
+use mux::Mux;
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -408,6 +411,22 @@ impl TermWindow {
         let dimensions = self.dimensions;
         let gl_state = self.render_state.as_ref().unwrap();
 
+        let mux = Mux::get();
+        let broadcast_mode = mux.broadcast_mode();
+        let fallback_broadcaster = if self.focused.is_some() {
+            panes.iter().find(|p| p.is_active).map(|p| p.pane.pane_id())
+        } else {
+            None
+        };
+
+        let transmit_bg = self.config.pane_title_transmit_bg_color.to_linear();
+        let transmit_fg = self.config.pane_title_transmit_fg_color.to_linear();
+        let receive_bg = self.config.pane_title_receive_bg_color.to_linear();
+        let receive_fg = self.config.pane_title_receive_fg_color.to_linear();
+        let inactive_bg = self.config.pane_title_inactive_bg_color.to_linear();
+        let inactive_fg = self.config.pane_title_inactive_fg_color.to_linear();
+        let box_px = (bar_height * 0.38).clamp(4.0, 8.0);
+
         for pos in panes {
             let rect = self.pane_pixel_rect(pos);
             let pane_id = pos.pane.pane_id();
@@ -415,31 +434,131 @@ impl TermWindow {
             let label = format!(" :: {title}");
             let id_label = format!("#{pane_id} ");
 
-            let (bg, text) = if pos.is_active {
-                (
-                    LinearRgba::with_components(0.18, 0.27, 0.38, 1.0),
-                    LinearRgba::with_components(0.94, 0.96, 1.0, 1.0),
+            let role = mux.pane_broadcast_role(pane_id, fallback_broadcaster);
+            let group_name = mux.pane_group(pane_id);
+
+            let (bg, text) = match role {
+                BroadcastRole::Transmit => (transmit_bg, transmit_fg),
+                BroadcastRole::Receive => (receive_bg, receive_fg),
+                BroadcastRole::Inactive => (inactive_bg, inactive_fg),
+            };
+
+            let luminance = 0.2126 * bg.0 + 0.7152 * bg.1 + 0.0722 * bg.2;
+            let hover_bg = if luminance > 0.35 {
+                LinearRgba::with_components(
+                    (bg.0 * 0.88).max(0.0),
+                    (bg.1 * 0.88).max(0.0),
+                    (bg.2 * 0.88).max(0.0),
+                    bg.3,
                 )
             } else {
-                (
-                    LinearRgba::with_components(0.12, 0.13, 0.16, 1.0),
-                    LinearRgba::with_components(0.65, 0.68, 0.72, 1.0),
+                LinearRgba::with_components(
+                    (bg.0 + 0.08).min(1.0),
+                    (bg.1 + 0.08).min(1.0),
+                    (bg.2 + 0.08).min(1.0),
+                    bg.3,
                 )
             };
 
             let hover_colors = ElementColors {
-                border: BorderColor::new(LinearRgba::with_components(0.38, 0.56, 0.80, 1.0).into()),
-                bg: LinearRgba::with_components(0.24, 0.36, 0.52, 1.0).into(),
-                text: LinearRgba::with_components(1.0, 1.0, 1.0, 1.0).into(),
+                border: BorderColor::new(LinearRgba::with_components(0.85, 0.90, 0.98, 0.9).into()),
+                bg: hover_bg.into(),
+                text: text.into(),
             };
 
-            let title_child = Element::new(&font, ElementContent::Text(label)).colors(ElementColors {
-                border: BorderColor::default(),
-                bg: InheritableColor::Inherited,
-                text: InheritableColor::Inherited,
-            });
+            let primary_box_fill = match role {
+                BroadcastRole::Transmit => transmit_bg,
+                BroadcastRole::Receive => receive_bg,
+                BroadcastRole::Inactive => LinearRgba::with_components(0.45, 0.48, 0.52, 1.0),
+            };
+            let box_outline = LinearRgba::with_components(0.82, 0.86, 0.92, 0.85);
+            let hollow_fill = LinearRgba::with_components(0.14, 0.16, 0.20, 0.55);
+
+            let (box1_bg, box2_bg, box3_bg) = match broadcast_mode {
+                BroadcastMode::Off => (primary_box_fill, hollow_fill, hollow_fill),
+                BroadcastMode::Group => {
+                    let b2 = if group_name.is_some() {
+                        receive_bg
+                    } else {
+                        hollow_fill
+                    };
+                    (primary_box_fill, b2, hollow_fill)
+                }
+                BroadcastMode::All => (primary_box_fill, receive_bg, receive_bg),
+            };
+
+            let make_box = |fill: LinearRgba| {
+                Element::new(&font, ElementContent::Children(vec![]))
+                    .colors(ElementColors {
+                        border: BorderColor::new(box_outline.into()),
+                        bg: fill.into(),
+                        text: LinearRgba::TRANSPARENT.into(),
+                    })
+                    .border(BoxDimension::new(Dimension::Pixels(1.0)))
+                    .margin(BoxDimension {
+                        left: Dimension::Pixels(1.0),
+                        right: Dimension::Pixels(1.0),
+                        top: Dimension::Pixels(0.0),
+                        bottom: Dimension::Pixels(0.0),
+                    })
+                    .min_width(Some(Dimension::Pixels(box_px)))
+                    .min_height(Some(Dimension::Pixels(box_px)))
+                    .vertical_align(VerticalAlign::Middle)
+            };
+
+            let mut button_children = vec![make_box(box1_bg), make_box(box2_bg), make_box(box3_bg)];
+            let v_pad = if let Some(ref gname) = group_name {
+                button_children.push(
+                    Element::new(&font, ElementContent::Text(format!(" {gname}")))
+                        .vertical_align(VerticalAlign::Middle)
+                        .colors(ElementColors {
+                            border: BorderColor::default(),
+                            bg: InheritableColor::Inherited,
+                            text: InheritableColor::Inherited,
+                        }),
+                );
+                0.0
+            } else {
+                2.0
+            };
+
+            let group_button = Element::new(&font, ElementContent::Children(button_children))
+                .item_type(UIItemType::PaneGroupButton(pane_id))
+                .vertical_align(VerticalAlign::Middle)
+                .zindex(1)
+                .padding(BoxDimension {
+                    left: Dimension::Pixels(3.0),
+                    right: Dimension::Pixels(3.0),
+                    top: Dimension::Pixels(v_pad),
+                    bottom: Dimension::Pixels(v_pad),
+                })
+                .margin(BoxDimension {
+                    left: Dimension::Pixels(3.0),
+                    right: Dimension::Pixels(2.0),
+                    top: Dimension::Pixels(0.0),
+                    bottom: Dimension::Pixels(0.0),
+                })
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::with_components(0.08, 0.09, 0.12, 0.80).into(),
+                    text: LinearRgba::with_components(0.95, 0.97, 1.0, 1.0).into(),
+                })
+                .hover_colors(Some(ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::with_components(0.18, 0.22, 0.28, 0.95).into(),
+                    text: LinearRgba::with_components(1.0, 1.0, 1.0, 1.0).into(),
+                }));
+
+            let title_child = Element::new(&font, ElementContent::Text(label))
+                .vertical_align(VerticalAlign::Middle)
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: InheritableColor::Inherited,
+                    text: InheritableColor::Inherited,
+                });
             let id_child = Element::new(&font, ElementContent::Text(id_label))
                 .float(Float::Right)
+                .vertical_align(VerticalAlign::Middle)
                 .padding(BoxDimension {
                     left: Dimension::Cells(1.0),
                     right: Dimension::Cells(0.25),
@@ -453,24 +572,27 @@ impl TermWindow {
                     text: InheritableColor::Inherited,
                 });
 
-            let element = Element::new(&font, ElementContent::Children(vec![title_child, id_child]))
-                .item_type(UIItemType::PaneTitleBar(pane_id))
-                .colors(ElementColors {
-                    border: BorderColor::new(
-                        LinearRgba::with_components(0.26, 0.30, 0.36, 1.0).into(),
-                    ),
-                    bg: bg.into(),
-                    text: text.into(),
-                })
-                .hover_colors(Some(hover_colors))
-                .border(BoxDimension {
-                    left: Dimension::Pixels(0.0),
-                    right: Dimension::Pixels(0.0),
-                    top: Dimension::Pixels(0.0),
-                    bottom: Dimension::Pixels(1.0),
-                })
-                .min_width(Some(Dimension::Pixels(rect.width())))
-                .max_width(Some(Dimension::Pixels(rect.width())));
+            let element = Element::new(
+                &font,
+                ElementContent::Children(vec![group_button, title_child, id_child]),
+            )
+            .item_type(UIItemType::PaneTitleBar(pane_id))
+            .colors(ElementColors {
+                border: BorderColor::new(
+                    LinearRgba::with_components(0.26, 0.30, 0.36, 1.0).into(),
+                ),
+                bg: bg.into(),
+                text: text.into(),
+            })
+            .hover_colors(Some(hover_colors))
+            .border(BoxDimension {
+                left: Dimension::Pixels(0.0),
+                right: Dimension::Pixels(0.0),
+                top: Dimension::Pixels(0.0),
+                bottom: Dimension::Pixels(1.0),
+            })
+            .min_width(Some(Dimension::Pixels(rect.width())))
+            .max_width(Some(Dimension::Pixels(rect.width())));
 
             let mut computed = self.compute_element(
                 &LayoutContext {

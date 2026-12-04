@@ -93,6 +93,17 @@ impl UserData for MuxPane {
         });
         methods.add_method("pane_id", |_, this, _: ()| Ok(this.0));
 
+        methods.add_method("get_group", |_, this, _: ()| {
+            let mux = get_mux()?;
+            Ok(mux.pane_group(this.0))
+        });
+
+        methods.add_method("set_group", |_, this, group: Option<String>| {
+            let mux = get_mux()?;
+            mux.set_pane_group(this.0, group);
+            Ok(())
+        });
+
         methods.add_async_method("split", |_, this, args: Option<SplitPane>| async move {
             args.unwrap_or_default().run(this).await
         });

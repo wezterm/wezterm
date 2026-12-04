@@ -200,6 +200,12 @@ When [`show_pane_title_bar`](lua/config/show_pane_title_bar.md) is enabled (the 
 * **Rearrange or migrate onto an edge**: Drag a pane's titlebar near the **top**, **bottom**, **left**, or **right** edge of another pane in the same window or in another WezTerm window. A **blue** half-pane highlight previews the split; releasing moves and splits the pane there.
 * **Pop out to a new window**: Drag a pane from a multi-pane window and release outside all WezTerm windows to move it into a new window at the drop location (if it is already the sole pane in its window, the window itself is repositioned).
 * **Right-click titlebar**: Right-clicking a pane's titlebar focuses that pane and opens [`ShowContextMenu`](lua/keyassignment/ShowContextMenu.md).
+* **3-box group button on titlebar**:
+  * **Left-click** or **Right-click**: Opens the **Grouping Menu** (`ShowGroupMenu`) to create/select/remove/close groups, toggle `Split to this group` and `Autoclean groups`, switch broadcast mode (`Broadcast off` / `Broadcast group` / `Broadcast all`), or insert terminal numbers.
+  * **Shift + Left-click**: Edit the group assignment for that pane inline (accept or type over the Greek-alphabet suggestion).
+  * **Ctrl + Left-click**: Toggle that pane into or out of the active pane's group without stealing focus.
+  * **Shift + Super + Left-click**: Rename that pane's group for all panes in the group.
+  * **Ctrl + Super + Left-click**: Toggle that pane's entire group into or out of the active pane's group without stealing focus.
 
 # Gotcha on binding an 'Up' event only
 

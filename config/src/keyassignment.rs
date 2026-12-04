@@ -651,8 +651,42 @@ pub enum KeyAssignment {
     PromptInputLine(PromptInputLine),
     InputSelector(InputSelector),
     Confirmation(Confirmation),
+
+    ShowGroupMenu,
+    SetBroadcastMode(BroadcastMode),
+    GroupAll,
+    UngroupAll,
+    GroupAllToggle,
+    GroupTab,
+    UngroupTab,
+    GroupTabToggle,
+    PromptNewGroup,
+    PromptEditPaneGroup,
+    PromptEditGroupName,
+    SetPaneGroup(Option<String>),
+    RemoveGroup(Option<String>),
+    RemoveAllGroups,
+    CloseGroup {
+        #[dynamic(default)]
+        group: Option<String>,
+        #[dynamic(default)]
+        confirm: bool,
+    },
+    ToggleSplitToGroup,
+    ToggleAutocleanGroups,
+    InsertTerminalNumber,
+    InsertPaddedTerminalNumber,
 }
 impl_lua_conversion_dynamic!(KeyAssignment);
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, FromDynamic, ToDynamic)]
+pub enum BroadcastMode {
+    Off,
+    #[default]
+    Group,
+    All,
+}
+impl_lua_conversion_dynamic!(BroadcastMode);
 
 #[derive(Debug, Clone, PartialEq, FromDynamic, ToDynamic)]
 pub struct SplitPane {

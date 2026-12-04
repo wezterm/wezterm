@@ -18,6 +18,7 @@ config.mouse_bindings = {
 
 * **Watch for Silence** (`[ ]` / `[x]`): toggles [`ToggleWatchForSilence`](ToggleWatchForSilence.md) for the pane.
 * **Watch for Activity** (`[ ]` / `[x]`): toggles [`ToggleWatchForActivity`](ToggleWatchForActivity.md) for the pane.
+* **Grouping...**: opens [`ShowGroupMenu`](ShowGroupMenu.md) for the pane (also reachable from the 3-box group button on the pane titlebar).
 
 ### Navigation
 
@@ -32,4 +33,5 @@ See also:
 
 * [`ToggleWatchForSilence`](ToggleWatchForSilence.md)
 * [`ToggleWatchForActivity`](ToggleWatchForActivity.md)
+* [`ShowGroupMenu`](ShowGroupMenu.md)
 * [Default Mouse Assignments](../../mouse.md#default-mouse-assignments)

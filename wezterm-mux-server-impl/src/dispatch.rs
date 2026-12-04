@@ -204,6 +204,7 @@ where
             }
             Ok(Item::Notif(MuxNotification::ActiveWorkspaceChanged(_))) => {}
             Ok(Item::Notif(MuxNotification::Empty)) => {}
+            Ok(Item::Notif(MuxNotification::GroupStateChanged)) => {}
             Err(err) => {
                 log::error!("process_async Err {}", err);
                 return Ok(());

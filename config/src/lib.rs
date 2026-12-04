@@ -53,6 +53,7 @@ pub use daemon::*;
 pub use exec_domain::*;
 pub use font::*;
 pub use frontend::*;
+pub use keyassignment::BroadcastMode;
 pub use keys::*;
 pub use serial::*;
 pub use ssh::*;

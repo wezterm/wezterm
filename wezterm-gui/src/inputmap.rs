@@ -1,7 +1,7 @@
 use crate::commands::CommandDef;
 use config::keyassignment::{
-    ClipboardCopyDestination, ClipboardPasteSource, KeyAssignment, KeyTableEntry, KeyTables,
-    MouseEventTrigger, SelectionMode,
+    BroadcastMode, ClipboardCopyDestination, ClipboardPasteSource, KeyAssignment, KeyTableEntry,
+    KeyTables, MouseEventTrigger, SelectionMode,
 };
 use config::{ConfigHandle, MouseEventAltScreen, MouseEventTriggerMods};
 use std::collections::{BTreeMap, HashMap};
@@ -73,6 +73,49 @@ impl InputMap {
                 // version from default_key_assignments().
                 //
                 // See: <https://github.com/wezterm/wezterm/issues/3262>
+                let (disable_code, disable_mods) = code.normalize_shift(mods);
+                if keys
+                    .default
+                    .contains_key(&(disable_code.clone(), disable_mods))
+                {
+                    continue;
+                }
+                keys.default
+                    .entry((code, mods))
+                    .or_insert(KeyTableEntry { action });
+            }
+
+            let grouping_defaults = [
+                (
+                    Modifiers::ALT,
+                    KeyCode::Char('o'),
+                    SetBroadcastMode(BroadcastMode::Off),
+                ),
+                (
+                    Modifiers::ALT,
+                    KeyCode::Char('a'),
+                    SetBroadcastMode(BroadcastMode::All),
+                ),
+                (
+                    Modifiers::ALT,
+                    KeyCode::Char('g'),
+                    SetBroadcastMode(BroadcastMode::Group),
+                ),
+                (Modifiers::SUPER, KeyCode::Char('g'), GroupAll),
+                (
+                    Modifiers::SUPER | Modifiers::SHIFT,
+                    KeyCode::Char('g'),
+                    UngroupAll,
+                ),
+                (Modifiers::SUPER, KeyCode::Char('G'), UngroupAll),
+                (
+                    Modifiers::SUPER | Modifiers::SHIFT,
+                    KeyCode::Char('t'),
+                    UngroupTab,
+                ),
+                (Modifiers::SUPER, KeyCode::Char('T'), UngroupTab),
+            ];
+            for (mods, code, action) in grouping_defaults {
                 let (disable_code, disable_mods) = code.normalize_shift(mods);
                 if keys
                     .default
@@ -819,5 +862,59 @@ fn show_key_table_as_lua(table: &config::keyassignment::KeyTable, indent: usize)
     for ((key, mods), entry) in ordered {
         let action = &entry.action;
         println!("{pad}{},", lua_key(key, *mods, action));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_grouping_key_bindings_present_without_ctrl_shift_synthesis() {
+        let map = InputMap::default_input_map();
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('o'), Modifiers::ALT, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::SetBroadcastMode(BroadcastMode::Off))
+        );
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('a'), Modifiers::ALT, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::SetBroadcastMode(BroadcastMode::All))
+        );
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('g'), Modifiers::ALT, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::SetBroadcastMode(BroadcastMode::Group))
+        );
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('g'), Modifiers::SUPER, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::GroupAll)
+        );
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('g'), Modifiers::SUPER | Modifiers::SHIFT, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::UngroupAll)
+        );
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('t'), Modifiers::SUPER | Modifiers::SHIFT, None)
+                .map(|e| e.action),
+            Some(KeyAssignment::UngroupTab)
+        );
+        // Ensure CTRL+SHIFT+G was not synthesized for GroupAll
+        assert_eq!(
+            map.lookup_key(&KeyCode::Char('g'), Modifiers::CTRL | Modifiers::SHIFT, None),
+            None
+        );
+        // Verify CommandDef::expanded_commands builds all grouping commands cleanly
+        let cmds = CommandDef::expanded_commands(&ConfigHandle::default_config());
+        assert!(cmds.iter().any(|c| c.action == KeyAssignment::ShowGroupMenu));
+        assert!(cmds
+            .iter()
+            .any(|c| c.action == KeyAssignment::InsertTerminalNumber));
+        assert!(cmds
+            .iter()
+            .any(|c| c.action == KeyAssignment::InsertPaddedTerminalNumber));
     }
 }

@@ -87,3 +87,31 @@ pub fn confirm_quit_program(
 
     Ok(())
 }
+
+pub fn confirm_close_group(
+    group_name: String,
+    pane_ids: Vec<PaneId>,
+    mut term: TermWizTerminal,
+    window: ::window::Window,
+    tab_id: TabId,
+) -> anyhow::Result<()> {
+    if confirm::run_confirmation(
+        &format!(
+            "🛑 Really close all {} pane(s) in group '{}'?",
+            pane_ids.len(),
+            group_name
+        ),
+        &mut term,
+    )? {
+        promise::spawn::spawn_into_main_thread(async move {
+            let mux = Mux::get();
+            for pid in pane_ids {
+                mux.remove_pane(pid);
+            }
+        })
+        .detach();
+    }
+    TermWindow::schedule_cancel_overlay(window, tab_id, None);
+
+    Ok(())
+}

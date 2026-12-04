@@ -83,6 +83,11 @@ impl GuiFrontEnd {
                         if let Err(err) = mux.focus_pane_and_containing_tab(pane_id) {
                             log::error!("Error reconciling PaneFocused notification: {err:#}");
                         }
+                        if mux.has_active_grouping() {
+                            for gui_win in crate::frontend::front_end().gui_windows() {
+                                gui_win.window.invalidate();
+                            }
+                        }
                     })
                     .detach();
                 }
@@ -94,6 +99,7 @@ impl GuiFrontEnd {
                 MuxNotification::WindowInvalidated(_) => {}
                 MuxNotification::PaneOutput(_) => {}
                 MuxNotification::PaneAdded(_) => {}
+                MuxNotification::GroupStateChanged => {}
                 MuxNotification::Alert {
                     pane_id,
                     alert:

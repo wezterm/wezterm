@@ -208,6 +208,71 @@ impl super::TermWindow {
         }
     }
 
+    fn send_key_to_broadcast_targets(
+        &mut self,
+        pane: &Arc<dyn Pane>,
+        window_key: Option<&KeyEvent>,
+        term_key: ::termwiz::input::KeyCode,
+        mods: Modifiers,
+        is_down: bool,
+    ) -> bool {
+        let targets = self.broadcast_target_panes(pane);
+        let mut any_ok = false;
+
+        for target in &targets {
+            let res = if let Some(ke) = window_key {
+                if let Some(encoded) = self.encode_win32_input(target, ke) {
+                    if self.config.debug_key_events {
+                        log::info!("win32: Encoded input as {:?}", encoded);
+                    }
+                    target
+                        .writer()
+                        .write_all(encoded.as_bytes())
+                        .context("sending win32-input-mode encoded data")
+                } else if let Some(encoded) = self.encode_kitty_input(target, ke) {
+                    if self.config.debug_key_events {
+                        log::info!("kitty: Encoded input as {:?}", encoded);
+                    }
+                    target
+                        .writer()
+                        .write_all(encoded.as_bytes())
+                        .context("sending kitty encoded data")
+                } else {
+                    if self.config.debug_key_events {
+                        log::info!(
+                            "send to pane {} {} key={:?} mods={:?}",
+                            target.pane_id(),
+                            if is_down { "DOWN" } else { "UP" },
+                            term_key,
+                            mods
+                        );
+                    }
+                    if is_down {
+                        target.key_down(term_key, mods)
+                    } else {
+                        target.key_up(term_key, mods)
+                    }
+                }
+            } else if is_down {
+                target.key_down(term_key, mods)
+            } else {
+                target.key_up(term_key, mods)
+            };
+
+            if res.is_ok() {
+                any_ok = true;
+                if is_down
+                    && !term_key.is_modifier()
+                    && self.pane_state(target.pane_id()).overlay.is_none()
+                {
+                    self.maybe_scroll_to_bottom_for_input(target);
+                }
+            }
+        }
+
+        any_ok
+    }
+
     fn lookup_key(
         &mut self,
         pane: &Arc<dyn Pane>,
@@ -359,55 +424,15 @@ impl super::TermWindow {
             if bypass_compose {
                 if let Key::Code(term_key) = self.win_key_code_to_termwiz_key_code(keycode) {
                     let tw_raw_modifiers = raw_modifiers;
-
-                    let mut did_encode = false;
-                    if let Some(key_event) = key_event {
-                        if let Some(encoded) = self.encode_win32_input(&pane, &key_event) {
-                            if self.config.debug_key_events {
-                                log::info!("win32: Encoded input as {:?}", encoded);
-                            }
-                            pane.writer()
-                                .write_all(encoded.as_bytes())
-                                .context("sending win32-input-mode encoded data")
-                                .ok();
-                            did_encode = true;
-                        } else if let Some(encoded) = self.encode_kitty_input(&pane, &key_event) {
-                            if self.config.debug_key_events {
-                                log::info!("kitty: Encoded input as {:?}", encoded);
-                            }
-                            pane.writer()
-                                .write_all(encoded.as_bytes())
-                                .context("sending kitty encoded data")
-                                .ok();
-                            did_encode = true;
-                        }
-                    };
-                    if !did_encode {
-                        if self.config.debug_key_events {
-                            log::info!(
-                                "{:?} {:?} -> send to pane {:?} {:?}",
-                                keycode,
-                                raw_modifiers,
-                                term_key,
-                                tw_raw_modifiers
-                            );
-                        }
-
-                        did_encode = if is_down {
-                            pane.key_down(term_key, tw_raw_modifiers)
-                        } else {
-                            pane.key_up(term_key, tw_raw_modifiers)
-                        }
-                        .is_ok();
-                    };
+                    let did_encode = self.send_key_to_broadcast_targets(
+                        pane,
+                        key_event,
+                        term_key,
+                        tw_raw_modifiers,
+                        is_down,
+                    );
 
                     if did_encode {
-                        if is_down
-                            && !keycode.is_modifier()
-                            && self.pane_state(pane.pane_id()).overlay.is_none()
-                        {
-                            self.maybe_scroll_to_bottom_for_input(&pane);
-                        }
                         if is_down
                             && self.config.hide_mouse_cursor_when_typing
                             && !keycode.is_modifier()
@@ -671,44 +696,13 @@ impl super::TermWindow {
                     return;
                 }
 
-                let res = if let Some(encoded) = self.encode_win32_input(&pane, &window_key) {
-                    if self.config.debug_key_events {
-                        log::info!("win32: Encoded input as {:?}", encoded);
-                    }
-                    pane.writer()
-                        .write_all(encoded.as_bytes())
-                        .context("sending win32-input-mode encoded data")
-                } else if let Some(encoded) = self.encode_kitty_input(&pane, &window_key) {
-                    if self.config.debug_key_events {
-                        log::info!("kitty: Encoded input as {:?}", encoded);
-                    }
-                    pane.writer()
-                        .write_all(encoded.as_bytes())
-                        .context("sending kitty encoded data")
-                } else {
-                    if self.config.debug_key_events {
-                        log::info!(
-                            "send to pane {} key={:?} mods={:?}",
-                            if window_key.key_is_down { "DOWN" } else { "UP" },
-                            key,
-                            modifiers
-                        );
-                    }
-
-                    if window_key.key_is_down {
-                        pane.key_down(key, modifiers)
-                    } else {
-                        pane.key_up(key, modifiers)
-                    }
-                };
-
-                if res.is_ok() {
-                    if window_key.key_is_down
-                        && !key.is_modifier()
-                        && self.pane_state(pane.pane_id()).overlay.is_none()
-                    {
-                        self.maybe_scroll_to_bottom_for_input(&pane);
-                    }
+                if self.send_key_to_broadcast_targets(
+                    &pane,
+                    Some(&window_key),
+                    key,
+                    modifiers,
+                    window_key.key_is_down,
+                ) {
                     if window_key.key_is_down
                         && self.config.hide_mouse_cursor_when_typing
                         && !key.is_modifier()
@@ -735,10 +729,15 @@ impl super::TermWindow {
                 if self.config.debug_key_events {
                     log::info!("send to pane string={:?}", s);
                 }
-                if let Err(err) = pane.send_composed_text(&s) {
-                    log::error!("failed to send composed text to pane: {err:#}");
+                for target in self.broadcast_target_panes(&pane) {
+                    if let Err(err) = target.send_composed_text(&s) {
+                        log::error!(
+                            "failed to send composed text to pane {}: {err:#}",
+                            target.pane_id()
+                        );
+                    }
+                    self.maybe_scroll_to_bottom_for_input(&target);
                 }
-                self.maybe_scroll_to_bottom_for_input(&pane);
                 context.invalidate();
             }
             Key::None => {}

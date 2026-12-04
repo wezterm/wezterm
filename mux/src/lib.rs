@@ -1,10 +1,11 @@
 use crate::client::{ClientId, ClientInfo};
+use crate::groups::{BroadcastRole, GroupManager};
 use crate::pane::{CachePolicy, Pane, PaneId};
 use crate::ssh_agent::AgentProxy;
 use crate::tab::{SplitRequest, Tab, TabId};
 use crate::window::{Window, WindowId};
 use anyhow::{anyhow, Context, Error};
-use config::keyassignment::SpawnTabDomain;
+use config::keyassignment::{BroadcastMode, SpawnTabDomain};
 use config::{configuration, ExitBehavior, GuiPosition};
 use domain::{Domain, DomainId, DomainState, SplitSource};
 use filedescriptor::{poll, pollfd, socketpair, AsRawSocketDescriptor, FileDescriptor, POLLIN};
@@ -37,6 +38,7 @@ pub mod activity;
 pub mod client;
 pub mod connui;
 pub mod domain;
+pub mod groups;
 pub mod localpane;
 pub mod pane;
 pub mod renderable;
@@ -95,6 +97,7 @@ pub enum MuxNotification {
         old_workspace: String,
         new_workspace: String,
     },
+    GroupStateChanged,
 }
 
 static LAST_SUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(0);
@@ -113,6 +116,7 @@ pub struct Mux {
     num_panes_by_workspace: RwLock<HashMap<String, usize>>,
     main_thread_id: std::thread::ThreadId,
     agent: Option<AgentProxy>,
+    groups: RwLock<GroupManager>,
 }
 
 const BUFSIZE: usize = 1024 * 1024;
@@ -456,6 +460,7 @@ impl Mux {
             num_panes_by_workspace: RwLock::new(HashMap::new()),
             main_thread_id: std::thread::current().id(),
             agent,
+            groups: RwLock::new(GroupManager::from_config()),
         }
     }
 
@@ -828,6 +833,9 @@ impl Mux {
         }
 
         if changed {
+            if self.groups.write().on_pane_removed(pane_id) {
+                self.notify(MuxNotification::GroupStateChanged);
+            }
             self.recompute_pane_count();
         }
     }
@@ -885,6 +893,9 @@ impl Mux {
 
             for tab in window.iter_tabs() {
                 self.remove_tab_internal(tab.tab_id());
+            }
+            if self.groups.write().set_focused_window(window_id, false) {
+                self.notify(MuxNotification::GroupStateChanged);
             }
             self.notify(MuxNotification::WindowRemoved(window_id));
         }
@@ -1234,9 +1245,13 @@ impl Mux {
             other => other,
         };
 
+        let is_spawn = matches!(source, SplitSource::Spawn { .. });
         let pane = domain.split_pane(source, tab_id, pane_id, request).await?;
         if let Some(config) = term_config {
             pane.set_config(config);
+        }
+        if is_spawn && self.groups.write().on_pane_split(pane_id, pane.pane_id()) {
+            self.notify(MuxNotification::GroupStateChanged);
         }
 
         // FIXME: clipboard
@@ -1405,6 +1420,271 @@ impl Mux {
         }
 
         Ok((tab, pane, window_id))
+    }
+
+    pub fn broadcast_mode(&self) -> BroadcastMode {
+        self.groups.read().broadcast_mode()
+    }
+
+    pub fn set_broadcast_mode(&self, mode: BroadcastMode) -> bool {
+        let changed = self.groups.write().set_broadcast_mode(mode);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn split_to_group(&self) -> bool {
+        self.groups.read().split_to_group()
+    }
+
+    pub fn set_split_to_group(&self, value: bool) -> bool {
+        let changed = self.groups.write().set_split_to_group(value);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn toggle_split_to_group(&self) -> bool {
+        let val = self.groups.write().toggle_split_to_group();
+        self.notify(MuxNotification::GroupStateChanged);
+        val
+    }
+
+    pub fn autoclean_groups(&self) -> bool {
+        self.groups.read().autoclean_groups()
+    }
+
+    pub fn set_autoclean_groups(&self, value: bool) -> bool {
+        let changed = self.groups.write().set_autoclean_groups(value);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn toggle_autoclean_groups(&self) -> bool {
+        let val = self.groups.write().toggle_autoclean_groups();
+        self.notify(MuxNotification::GroupStateChanged);
+        val
+    }
+
+    pub fn list_groups(&self) -> Vec<String> {
+        self.groups.read().list_groups()
+    }
+
+    pub fn pane_group(&self, pane_id: PaneId) -> Option<String> {
+        self.groups.read().pane_group(pane_id)
+    }
+
+    pub fn panes_in_group(&self, group: &str) -> Vec<PaneId> {
+        self.groups.read().panes_in_group(group)
+    }
+
+    pub fn generate_group_name(&self) -> String {
+        self.groups.read().generate_group_name()
+    }
+
+    pub fn has_active_grouping(&self) -> bool {
+        self.groups.read().has_active_grouping()
+    }
+
+    pub fn create_group(&self, name: Option<String>) -> String {
+        let created = self.groups.write().create_group(name);
+        self.notify(MuxNotification::GroupStateChanged);
+        created
+    }
+
+    pub fn set_pane_group(&self, pane_id: PaneId, group: Option<String>) -> bool {
+        let changed = self.groups.write().set_pane_group(pane_id, group);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn rename_group(&self, old_name: &str, new_name: String) -> bool {
+        let changed = self.groups.write().rename_group(old_name, new_name);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn remove_group(&self, name: &str) -> bool {
+        let changed = self.groups.write().remove_group(name);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn remove_all_groups(&self) -> bool {
+        let changed = self.groups.write().remove_all_groups();
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn group_panes(
+        &self,
+        pane_ids: &[PaneId],
+        preferred_group: Option<String>,
+    ) -> Option<String> {
+        let result = self.groups.write().group_panes(pane_ids, preferred_group);
+        if result.is_some() {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        result
+    }
+
+    pub fn ungroup_panes(&self, pane_ids: &[PaneId]) -> bool {
+        let changed = self.groups.write().ungroup_panes(pane_ids);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn toggle_pane_to_active_group(&self, target_pane_id: PaneId, active_pane_id: PaneId) -> bool {
+        let changed = self
+            .groups
+            .write()
+            .toggle_pane_to_active_group(target_pane_id, active_pane_id);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn toggle_group_to_active_group(
+        &self,
+        target_pane_id: PaneId,
+        active_pane_id: PaneId,
+    ) -> bool {
+        let changed = self
+            .groups
+            .write()
+            .toggle_group_to_active_group(target_pane_id, active_pane_id);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn set_focused_window(&self, window_id: WindowId, focused: bool) -> bool {
+        let changed = self.groups.write().set_focused_window(window_id, focused);
+        if changed {
+            self.notify(MuxNotification::GroupStateChanged);
+        }
+        changed
+    }
+
+    pub fn focused_window_id(&self) -> Option<WindowId> {
+        self.groups.read().focused_window_id()
+    }
+
+    pub fn ordered_workspace_panes(&self) -> Vec<Arc<dyn Pane>> {
+        let workspace = self.active_workspace();
+        let window_ids = self.iter_windows_in_workspace(&workspace);
+        let mut tabs = Vec::new();
+        for win_id in window_ids {
+            if let Some(win) = self.get_window(win_id) {
+                for tab in win.iter_tabs() {
+                    tabs.push(Arc::clone(tab));
+                }
+            }
+        }
+        let mut panes = Vec::new();
+        let mut seen = HashSet::new();
+        for tab in tabs {
+            for pos in tab.iter_panes_ignoring_zoom() {
+                let pid = pos.pane.pane_id();
+                if !pos.pane.is_dead() && seen.insert(pid) {
+                    panes.push(pos.pane);
+                }
+            }
+        }
+        panes
+    }
+
+    pub fn tab_pane_ids(&self, pane_id: PaneId) -> Vec<PaneId> {
+        let Some((_domain, _win, tab_id)) = self.resolve_pane_id(pane_id) else {
+            return vec![];
+        };
+        let Some(tab) = self.get_tab(tab_id) else {
+            return vec![];
+        };
+        tab.iter_panes_ignoring_zoom()
+            .into_iter()
+            .filter(|pos| !pos.pane.is_dead())
+            .map(|pos| pos.pane.pane_id())
+            .collect()
+    }
+
+    pub fn broadcast_targets(&self, source_pane_id: PaneId) -> Vec<Arc<dyn Pane>> {
+        let Some(source_pane) = self.get_pane(source_pane_id) else {
+            return vec![];
+        };
+        let mode = self.broadcast_mode();
+        match mode {
+            BroadcastMode::Off => vec![source_pane],
+            BroadcastMode::All => {
+                let mut panes = self.ordered_workspace_panes();
+                if !panes.iter().any(|p| p.pane_id() == source_pane_id) && !source_pane.is_dead() {
+                    panes.insert(0, source_pane);
+                }
+                panes
+            }
+            BroadcastMode::Group => {
+                let Some(group) = self.pane_group(source_pane_id) else {
+                    return vec![source_pane];
+                };
+                let group_ids = self.panes_in_group(&group);
+                let group_set: HashSet<PaneId> = group_ids.iter().copied().collect();
+                let mut panes: Vec<Arc<dyn Pane>> = self
+                    .ordered_workspace_panes()
+                    .into_iter()
+                    .filter(|p| group_set.contains(&p.pane_id()))
+                    .collect();
+                let mut seen: HashSet<PaneId> = panes.iter().map(|p| p.pane_id()).collect();
+                for pid in group_ids {
+                    if !seen.contains(&pid) {
+                        if let Some(p) = self.get_pane(pid) {
+                            if !p.is_dead() && seen.insert(pid) {
+                                panes.push(p);
+                            }
+                        }
+                    }
+                }
+                if !seen.contains(&source_pane_id) && !source_pane.is_dead() {
+                    panes.insert(0, source_pane);
+                }
+                panes
+            }
+        }
+    }
+
+    pub fn broadcaster_pane_id(&self, fallback_pane_id: Option<PaneId>) -> Option<PaneId> {
+        if let Some(win_id) = self.focused_window_id() {
+            if let Some(tab) = self.get_active_tab_for_window(win_id) {
+                if let Some(pane) = tab.get_active_pane() {
+                    return Some(pane.pane_id());
+                }
+            }
+        }
+        fallback_pane_id
+    }
+
+    pub fn pane_broadcast_role(
+        &self,
+        pane_id: PaneId,
+        fallback_broadcaster: Option<PaneId>,
+    ) -> BroadcastRole {
+        let broadcaster = self.broadcaster_pane_id(fallback_broadcaster);
+        self.groups.read().role_for_pane(pane_id, broadcaster)
     }
 }
 

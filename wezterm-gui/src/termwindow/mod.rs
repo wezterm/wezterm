@@ -6,9 +6,9 @@ use crate::colorease::ColorEase;
 use crate::frontend::{front_end, try_front_end};
 use crate::inputmap::InputMap;
 use crate::overlay::{
-    confirm_close_pane, confirm_close_tab, confirm_close_window, confirm_quit_program, launcher,
-    start_overlay, start_overlay_pane, CopyModeParams, CopyOverlay, LauncherArgs, LauncherFlags,
-    QuickSelectOverlay,
+    confirm_close_group, confirm_close_pane, confirm_close_tab, confirm_close_window,
+    confirm_quit_program, launcher, start_overlay, start_overlay_pane, CopyModeParams, CopyOverlay,
+    LauncherArgs, LauncherFlags, QuickSelectOverlay,
 };
 use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::scripting::guiwin::GuiWin;
@@ -75,6 +75,7 @@ pub mod box_model;
 pub mod charselect;
 pub mod clipboard;
 pub mod context_menu;
+pub mod group_menu;
 pub mod keyevent;
 pub mod modal;
 mod mouseevent;
@@ -177,6 +178,7 @@ pub enum UIItemType {
     BelowScrollThumb,
     Split(PositionedSplit),
     PaneTitleBar(PaneId),
+    PaneGroupButton(PaneId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -583,6 +585,12 @@ impl TermWindow {
 
         // Reset the cursor blink phase
         self.prev_cursor.bump();
+
+        let mux = Mux::get();
+        let focus_changed_mux = mux.set_focused_window(self.mux_window_id, focused);
+        if focus_changed_mux && mux.has_active_grouping() {
+            Self::invalidate_all_gui_windows();
+        }
 
         // force cursor to be repainted
         window.invalidate();
@@ -1330,6 +1338,11 @@ impl TermWindow {
                 MuxNotification::PaneFocused(_) => {
                     // Also handled by clientpane
                     self.update_title_post_status();
+                    window.invalidate();
+                }
+                MuxNotification::GroupStateChanged => {
+                    self.update_title_post_status();
+                    window.invalidate();
                 }
                 MuxNotification::TabResized(tab_id) => {
                     // Also handled by wezterm-client
@@ -1778,7 +1791,8 @@ impl TermWindow {
             MuxNotification::Alert {
                 alert: Alert::PaletteChanged { .. },
                 ..
-            } => {
+            }
+            | MuxNotification::GroupStateChanged => {
                 // fall through
             }
         }
@@ -3003,14 +3017,20 @@ impl TermWindow {
             ActivateWindowRelativeNoWrap(n) => {
                 self.activate_window_relative(*n, false)?;
             }
-            SendString(s) => pane.writer().write_all(s.as_bytes())?,
+            SendString(s) => {
+                for target in self.broadcast_target_panes(pane) {
+                    target.writer().write_all(s.as_bytes())?;
+                }
+            }
             SendKey(key) => {
                 use keyevent::Key;
                 let mods = key.mods;
                 if let Key::Code(key) = self.win_key_code_to_termwiz_key_code(
                     &key.key.resolve(self.config.key_map_preference),
                 ) {
-                    pane.key_down(key, mods)?;
+                    for target in self.broadcast_target_panes(pane) {
+                        target.key_down(key, mods)?;
+                    }
                 }
             }
             Hide => {
@@ -3436,8 +3456,174 @@ impl TermWindow {
             PromptInputLine(args) => self.show_prompt_input_line(args),
             InputSelector(args) => self.show_input_selector(args),
             Confirmation(args) => self.show_confirmation(args),
+            ShowGroupMenu => {
+                let modal = crate::termwindow::group_menu::GroupMenu::new(
+                    self,
+                    pane.pane_id(),
+                    None,
+                );
+                self.set_modal(Rc::new(modal));
+            }
+            SetBroadcastMode(mode) => {
+                Mux::get().set_broadcast_mode(*mode);
+            }
+            GroupAll => {
+                let mux = Mux::get();
+                let ids: Vec<PaneId> = mux
+                    .ordered_workspace_panes()
+                    .into_iter()
+                    .map(|p| p.pane_id())
+                    .collect();
+                let preferred = mux.pane_group(pane.pane_id());
+                mux.group_panes(&ids, preferred);
+            }
+            UngroupAll => {
+                let mux = Mux::get();
+                let ids: Vec<PaneId> = mux
+                    .ordered_workspace_panes()
+                    .into_iter()
+                    .map(|p| p.pane_id())
+                    .collect();
+                mux.ungroup_panes(&ids);
+            }
+            GroupAllToggle => {
+                let mux = Mux::get();
+                let ids: Vec<PaneId> = mux
+                    .ordered_workspace_panes()
+                    .into_iter()
+                    .map(|p| p.pane_id())
+                    .collect();
+                Self::toggle_pane_set_group(pane.pane_id(), &ids);
+            }
+            GroupTab => {
+                let mux = Mux::get();
+                let ids = mux.tab_pane_ids(pane.pane_id());
+                let preferred = mux.pane_group(pane.pane_id());
+                mux.group_panes(&ids, preferred);
+            }
+            UngroupTab => {
+                let mux = Mux::get();
+                let ids = mux.tab_pane_ids(pane.pane_id());
+                mux.ungroup_panes(&ids);
+            }
+            GroupTabToggle => {
+                let mux = Mux::get();
+                let ids = mux.tab_pane_ids(pane.pane_id());
+                Self::toggle_pane_set_group(pane.pane_id(), &ids);
+            }
+            PromptNewGroup => {
+                let modal =
+                    crate::termwindow::group_menu::GroupNameModal::new_group(pane.pane_id());
+                self.set_modal(Rc::new(modal));
+            }
+            PromptEditPaneGroup => {
+                let modal =
+                    crate::termwindow::group_menu::GroupNameModal::edit_pane_group(pane.pane_id());
+                self.set_modal(Rc::new(modal));
+            }
+            PromptEditGroupName => {
+                let modal =
+                    crate::termwindow::group_menu::GroupNameModal::rename_group(pane.pane_id());
+                self.set_modal(Rc::new(modal));
+            }
+            SetPaneGroup(group) => {
+                Mux::get().set_pane_group(pane.pane_id(), group.clone());
+            }
+            RemoveGroup(group) => {
+                let mux = Mux::get();
+                let target_group = group.clone().or_else(|| mux.pane_group(pane.pane_id()));
+                if let Some(name) = target_group {
+                    mux.remove_group(&name);
+                }
+            }
+            RemoveAllGroups => {
+                Mux::get().remove_all_groups();
+            }
+            CloseGroup { group, confirm } => {
+                let mux = Mux::get();
+                let target_group = group.clone().or_else(|| mux.pane_group(pane.pane_id()));
+                if let Some(name) = target_group {
+                    let pane_ids = mux.panes_in_group(&name);
+                    if !pane_ids.is_empty() {
+                        let needs_confirm = *confirm
+                            && pane_ids.iter().any(|&pid| {
+                                mux.get_pane(pid)
+                                    .map(|p| !p.can_close_without_prompting(CloseReason::Pane))
+                                    .unwrap_or(false)
+                            });
+                        if needs_confirm {
+                            if let Some(tab) = mux.get_active_tab_for_window(self.mux_window_id) {
+                                let window = self.window.clone().unwrap();
+                                let tab_id = tab.tab_id();
+                                let group_name = name.clone();
+                                let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
+                                    confirm_close_group(group_name, pane_ids, term, window, tab_id)
+                                });
+                                self.assign_overlay(tab_id, overlay);
+                                promise::spawn::spawn(future).detach();
+                            }
+                        } else {
+                            for pid in pane_ids {
+                                mux.remove_pane(pid);
+                            }
+                        }
+                    }
+                }
+            }
+            ToggleSplitToGroup => {
+                Mux::get().toggle_split_to_group();
+            }
+            ToggleAutocleanGroups => {
+                Mux::get().toggle_autoclean_groups();
+            }
+            InsertTerminalNumber | InsertPaddedTerminalNumber => {
+                let padded = matches!(assignment, KeyAssignment::InsertPaddedTerminalNumber);
+                let targets = self.broadcast_target_panes(pane);
+                let total = targets.len();
+                for (idx, target) in targets.iter().enumerate() {
+                    let num = mux::groups::format_terminal_number(idx + 1, total, padded);
+                    target.writer().write_all(num.as_bytes()).ok();
+                    self.maybe_scroll_to_bottom_for_input(target);
+                }
+            }
         };
         Ok(PerformAssignmentResult::Handled)
+    }
+
+    pub fn invalidate_all_gui_windows() {
+        for gui_win in front_end().gui_windows() {
+            gui_win.window.invalidate();
+        }
+    }
+
+    fn toggle_pane_set_group(active_pane_id: PaneId, ids: &[PaneId]) {
+        let mux = Mux::get();
+        let first_group = ids.first().and_then(|&id| mux.pane_group(id));
+        let all_same =
+            first_group.is_some() && ids.iter().all(|&id| mux.pane_group(id) == first_group);
+        if all_same {
+            mux.ungroup_panes(ids);
+        } else {
+            let preferred = mux.pane_group(active_pane_id);
+            mux.group_panes(ids, preferred);
+        }
+    }
+
+    pub fn broadcast_target_panes(&self, pane: &Arc<dyn Pane>) -> Vec<Arc<dyn Pane>> {
+        let pane_id = pane.pane_id();
+        if self.pane_state(pane_id).overlay.is_some() {
+            return vec![Arc::clone(pane)];
+        }
+        let mux = Mux::get();
+        if mux.get_pane(pane_id).is_none() {
+            return vec![Arc::clone(pane)];
+        }
+        let targets = mux.broadcast_targets(pane_id);
+        if targets.is_empty() {
+            vec![Arc::clone(pane)]
+        } else {
+            targets
+        }
     }
 
     fn do_open_link_at_mouse_cursor(&self, pane: &Arc<dyn Pane>) {

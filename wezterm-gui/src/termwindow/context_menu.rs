@@ -98,6 +98,11 @@ impl ContextMenu {
                 checked: Some(watch_for_activity),
                 action: KeyAssignment::ToggleWatchForActivity,
             },
+            ContextMenuItem {
+                label: "Grouping...".to_string(),
+                checked: None,
+                action: KeyAssignment::ShowGroupMenu,
+            },
         ];
 
         Self {

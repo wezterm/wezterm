@@ -96,6 +96,17 @@ config.window_close_confirmation = 'AlwaysPrompt'
 -- Terminator: mouse_autohide = True
 config.hide_mouse_cursor_when_typing = true
 
+-- Terminator: grouping & broadcasting defaults
+-- config.broadcast_default = 'Group' -- 'Off' | 'Group' | 'All'
+-- config.split_to_group = false
+-- config.autoclean_groups = true
+-- config.pane_title_transmit_bg_color = '#c80003'
+-- config.pane_title_transmit_fg_color = '#ffffff'
+-- config.pane_title_receive_bg_color = '#0076c9'
+-- config.pane_title_receive_fg_color = '#ffffff'
+-- config.pane_title_inactive_bg_color = '#c0bebf'
+-- config.pane_title_inactive_fg_color = '#000000'
+
 --------------------------------------------------------------------------------
 -- Helper Callbacks for Terminator-specific Actions
 --------------------------------------------------------------------------------
@@ -210,6 +221,17 @@ config.keys = {
 
   -- Toggle scrollbar
   { key = 'S', mods = 'CTRL|SHIFT', action = wezterm.action_callback(toggle_scrollbar) },
+
+  -- Pane Grouping & Broadcasting (matched to Terminator)
+  { key = 'o', mods = 'ALT', action = act.SetBroadcastMode 'Off' },
+  { key = 'a', mods = 'ALT', action = act.SetBroadcastMode 'All' },
+  { key = 'g', mods = 'ALT', action = act.SetBroadcastMode 'Group' },
+  { key = 'g', mods = 'SUPER', action = act.GroupAll },
+  { key = 'G', mods = 'SUPER|SHIFT', action = act.UngroupAll },
+  { key = 't', mods = 'SUPER', action = act.GroupTab },
+  { key = 'T', mods = 'SUPER|SHIFT', action = act.UngroupTab },
+  { key = '1', mods = 'SUPER', action = act.InsertTerminalNumber },
+  { key = '0', mods = 'SUPER', action = act.InsertPaddedTerminalNumber },
 }
 
 return config

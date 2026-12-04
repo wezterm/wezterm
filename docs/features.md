@@ -18,7 +18,8 @@ hide:
 * Splits/Panes (Split horizontally/vertically: `Ctrl-Shift-Alt-%` and `Ctrl-Shift-Alt-"`, move between panes: `Ctrl-Shift-ArrowKey`)
 * Per-pane independent font sizing (`IncreaseFontSize`, `DecreaseFontSize`, `ResetFontSize`)
 * Per-pane drag titlebars ([`show_pane_title_bar`](config/lua/config/show_pane_title_bar.md)) showing each pane's `#<pane_id>` on the right, with double-click inline renaming and live mouse drag-and-drop swapping, rearranging, cross-window migration, and pop-out windows
-* Right-click context menu ([`ShowContextMenu`](config/lua/keyassignment/ShowContextMenu.md)) with **Watch for Silence** and **Watch for Activity** bell + notification alerts ([`silence_timeout_seconds`](config/lua/config/silence_timeout_seconds.md))
+* Terminator-style pane grouping and input broadcasting ([`ShowGroupMenu`](config/lua/keyassignment/ShowGroupMenu.md), `SetBroadcastMode`, `GroupAll`, `UngroupAll`, `GroupTab`, `UngroupTab`, `InsertTerminalNumber`, `InsertPaddedTerminalNumber`) with a 3-box titlebar group button and broadcaster/receiver/inactive titlebar colors
+* Right-click context menu ([`ShowContextMenu`](config/lua/keyassignment/ShowContextMenu.md)) with **Watch for Silence**, **Watch for Activity** ([`silence_timeout_seconds`](config/lua/config/silence_timeout_seconds.md)), and **Grouping...**
 * Tabs (Hotkey: `Super-T`, next/prev: `Super-Shift-[` and `Super-Shift-]`, go-to: `Super-[1-9]`)
   <video width="80%" controls src="screenshots/wezterm-tabs.mp4" loop></video>
 * [SSH client with native tabs](ssh.md)

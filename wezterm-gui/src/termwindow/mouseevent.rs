@@ -3,7 +3,7 @@ use crate::termwindow::{
     GuiWin, MouseCapture, PositionedSplit, ScrollHit, TermWindowNotif, UIItem, UIItemType, TMB,
 };
 use ::window::{
-    CursorIcon, MouseButtons as WMB, MouseEvent, MouseEventKind as WMEK, MousePress,
+    CursorIcon, Modifiers, MouseButtons as WMB, MouseEvent, MouseEventKind as WMEK, MousePress,
     WindowDecorations, WindowOps, WindowState,
 };
 use config::keyassignment::{KeyAssignment, MouseEventTrigger, SpawnTabDomain};
@@ -44,7 +44,8 @@ impl super::TermWindow {
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
             | UIItemType::Split(_)
-            | UIItemType::PaneTitleBar(_) => {}
+            | UIItemType::PaneTitleBar(_)
+            | UIItemType::PaneGroupButton(_) => {}
         }
     }
 
@@ -56,7 +57,8 @@ impl super::TermWindow {
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
             | UIItemType::Split(_)
-            | UIItemType::PaneTitleBar(_) => {}
+            | UIItemType::PaneTitleBar(_)
+            | UIItemType::PaneGroupButton(_) => {}
         }
     }
 
@@ -556,6 +558,55 @@ impl super::TermWindow {
         }
     }
 
+    fn mouse_event_pane_group_button(
+        &mut self,
+        item: UIItem,
+        pane_id: mux::pane::PaneId,
+        event: MouseEvent,
+        context: &dyn WindowOps,
+    ) {
+        let anchor = (item.x as f32, (item.y + item.height) as f32);
+        match event.kind {
+            WMEK::Move => {
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            WMEK::Press(MousePress::Left) => {
+                let mods = event.modifiers.remove_positional_mods();
+                let active_pane_id = self
+                    .get_active_pane_or_overlay()
+                    .map(|p| p.pane_id())
+                    .unwrap_or(pane_id);
+                if mods == Modifiers::SHIFT {
+                    let modal =
+                        crate::termwindow::group_menu::GroupNameModal::edit_pane_group(pane_id);
+                    self.set_modal(Rc::new(modal));
+                    context.set_cursor(Some(CursorIcon::Text));
+                } else if mods == Modifiers::CTRL {
+                    Mux::get().toggle_pane_to_active_group(pane_id, active_pane_id);
+                    context.invalidate();
+                } else if mods == (Modifiers::SHIFT | Modifiers::SUPER) {
+                    let modal =
+                        crate::termwindow::group_menu::GroupNameModal::rename_group(pane_id);
+                    self.set_modal(Rc::new(modal));
+                    context.set_cursor(Some(CursorIcon::Text));
+                } else if mods == (Modifiers::CTRL | Modifiers::SUPER) {
+                    Mux::get().toggle_group_to_active_group(pane_id, active_pane_id);
+                    context.invalidate();
+                } else {
+                    let modal =
+                        crate::termwindow::group_menu::GroupMenu::new(self, pane_id, Some(anchor));
+                    self.set_modal(Rc::new(modal));
+                }
+            }
+            WMEK::Press(MousePress::Right) => {
+                let modal =
+                    crate::termwindow::group_menu::GroupMenu::new(self, pane_id, Some(anchor));
+                self.set_modal(Rc::new(modal));
+            }
+            _ => {}
+        }
+    }
+
     fn drag_ui_item(
         &mut self,
         item: UIItem,
@@ -611,6 +662,9 @@ impl super::TermWindow {
             }
             UIItemType::PaneTitleBar(pane_id) => {
                 self.mouse_event_pane_title_bar(item, pane_id, event, context);
+            }
+            UIItemType::PaneGroupButton(pane_id) => {
+                self.mouse_event_pane_group_button(item, pane_id, event, context);
             }
         }
     }

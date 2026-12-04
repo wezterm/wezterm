@@ -1,4 +1,4 @@
-use config::keyassignment::SpawnTabDomain;
+use config::keyassignment::{BroadcastMode, SpawnTabDomain};
 use config::lua::mlua::{self, Lua, UserData, UserDataMethods, Value as LuaValue};
 use config::lua::{get_or_create_module, get_or_create_sub_module};
 use luahelper::impl_lua_conversion_dynamic;
@@ -69,6 +69,31 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
             let mux = get_mux()?;
             mux.rename_workspace(&old_workspace, &new_workspace);
             Ok(())
+        })?,
+    )?;
+
+    mux_mod.set(
+        "get_broadcast_mode",
+        lua.create_function(|_, _: ()| {
+            let mux = get_mux()?;
+            Ok(mux.broadcast_mode())
+        })?,
+    )?;
+
+    mux_mod.set(
+        "set_broadcast_mode",
+        lua.create_function(|_, mode: BroadcastMode| {
+            let mux = get_mux()?;
+            mux.set_broadcast_mode(mode);
+            Ok(())
+        })?,
+    )?;
+
+    mux_mod.set(
+        "get_groups",
+        lua.create_function(|_, _: ()| {
+            let mux = get_mux()?;
+            Ok(mux.list_groups())
         })?,
     )?;
 
