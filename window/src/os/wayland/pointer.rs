@@ -27,12 +27,14 @@ impl PointerHandler for WaylandState {
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
-        let mut pstate = pointer
-            .data::<PointerUserData>()
-            .unwrap()
-            .state
-            .lock()
-            .unwrap();
+        // Check if the queued event was for a dead pointer we have released already
+        // (e.g. when a compositor removes the pointer capability on session suspend).
+        // There is nothing useful to do in this case.
+        let Some(pdata) = pointer.data::<PointerUserData>() else {
+            log::debug!("ignoring {} events for released pointer", events.len());
+            return;
+        };
+        let mut pstate = pdata.state.lock().unwrap();
 
         for evt in events {
             if let PointerEventKind::Enter { .. } = &evt.kind {
