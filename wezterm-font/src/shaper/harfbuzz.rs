@@ -355,7 +355,7 @@ impl HarfbuzzShaper {
                     }
                     // The base font (idx 0) failed to load; there is
                     // nothing to fall back to, so surface the error to the
-                    // caller as before.
+                    // caller.
                     return Err(e);
                 }
             }
