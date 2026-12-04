@@ -438,6 +438,7 @@ pub struct TermWindow {
     is_click_to_focus_window: bool,
     last_mouse_coords: (usize, i64),
     window_drag_position: Option<MouseEvent>,
+    window_drag_requested: bool,
     current_mouse_event: Option<MouseEvent>,
     prev_cursor: PrevCursorPos,
     last_scroll_info: RenderableDimensions,
@@ -758,6 +759,7 @@ impl TermWindow {
             left_status: String::new(),
             last_mouse_coords: (0, -1),
             window_drag_position: None,
+            window_drag_requested: false,
             current_mouse_event: None,
             current_modifier_and_leds: Default::default(),
             prev_cursor: PrevCursorPos::new(),
@@ -3085,6 +3087,7 @@ impl TermWindow {
             }
             StartWindowDrag => {
                 self.window_drag_position = self.current_mouse_event.clone();
+                self.window_drag_requested = true;
                 if let Some(ref window) = self.window {
                     window.request_drag_move();
                 }

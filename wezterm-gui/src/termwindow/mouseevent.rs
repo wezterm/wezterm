@@ -144,6 +144,7 @@ impl super::TermWindow {
                 self.current_mouse_buttons.retain(|p| p != press);
                 if press == &MousePress::Left && self.window_drag_position.take().is_some() {
                     // Completed a window drag
+                    self.window_drag_requested = false;
                     return;
                 }
                 if press == &MousePress::Left {
@@ -182,25 +183,40 @@ impl super::TermWindow {
                         // A compositor-initiated drag (e.g. Wayland xdg_toplevel::move)
                         // consumes the button release event.
                         self.window_drag_position.take();
+                        self.window_drag_requested = false;
                         self.current_mouse_buttons.clear();
                     } else {
-                        // Dragging the window
-                        // Compute the distance since the initial event
-                        let delta_x = start.screen_coords.x - event.screen_coords.x;
-                        let delta_y = start.screen_coords.y - event.screen_coords.y;
+                        let dx = (event.coords.x - start.coords.x).abs();
+                        let dy = (event.coords.y - start.coords.y).abs();
+                        if dx >= 4 || dy >= 4 {
+                            if !self.window_drag_requested {
+                                self.window_drag_requested = true;
+                                context.request_drag_move();
+                            }
 
-                        // Now compute a new window position.
-                        // We don't have a direct way to get the position,
-                        // but we can infer it by comparing the mouse coords
-                        // with the screen coords in the initial event.
-                        // This computes the original top_left position,
-                        // and applies the total drag delta to it.
-                        let top_left = ::window::ScreenPoint::new(
-                            (start.screen_coords.x - start.coords.x) - delta_x,
-                            (start.screen_coords.y - start.coords.y) - delta_y,
-                        );
-                        // and now tell the window to go there
-                        context.set_window_position(top_left);
+                            let maximized = self
+                                .window_state
+                                .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
+                            if !maximized {
+                                // Dragging the window
+                                // Compute the distance since the initial event
+                                let delta_x = start.screen_coords.x - event.screen_coords.x;
+                                let delta_y = start.screen_coords.y - event.screen_coords.y;
+
+                                // Now compute a new window position.
+                                // We don't have a direct way to get the position,
+                                // but we can infer it by comparing the mouse coords
+                                // with the screen coords in the initial event.
+                                // This computes the original top_left position,
+                                // and applies the total drag delta to it.
+                                let top_left = ::window::ScreenPoint::new(
+                                    (start.screen_coords.x - start.coords.x) - delta_x,
+                                    (start.screen_coords.y - start.coords.y) - delta_y,
+                                );
+                                // and now tell the window to go there
+                                context.set_window_position(top_left);
+                            }
+                        }
                         return;
                     }
                 }
@@ -699,11 +715,12 @@ impl super::TermWindow {
                             }
                         }
                     }
-                    // Potentially starting a drag by the tab bar
-                    if !maximized {
-                        self.window_drag_position.replace(event.clone());
-                    }
-                    context.request_drag_move();
+                    // Potentially starting a drag by the tab bar; defer
+                    // request_drag_move until pointer motion exceeds the drag
+                    // threshold so double-click maximize/restore is not
+                    // interrupted by a compositor move grab.
+                    self.window_drag_position.replace(event.clone());
+                    self.window_drag_requested = false;
                 }
                 TabBarItem::WindowButton(button) => {
                     use window::IntegratedTitleButton as Button;
