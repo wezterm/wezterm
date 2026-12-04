@@ -384,11 +384,41 @@ impl CellAttributes {
     }
 
     pub fn detach_image_with_placement(&mut self, image_id: u32, placement_id: Option<u32>) {
-        if let Some(fat) = self.fat.as_mut() {
-            fat.image
-                .retain(|im| !im.matches_placement(image_id, placement_id));
-        }
+        self.retain_images(|im| !im.matches_placement(image_id, placement_id));
+    }
+
+    /// Keep only the attached images for which `keep` returns true.
+    /// Returns true if any were detached.
+    pub fn retain_images(&mut self, mut keep: impl FnMut(&ImageCell) -> bool) -> bool {
+        let detached = match self.fat.as_mut() {
+            Some(fat) => {
+                let before = fat.image.len();
+                fat.image.retain(|im| keep(im));
+                fat.image.len() != before
+            }
+            None => false,
+        };
         self.deallocate_fat_attributes_if_none();
+        detached
+    }
+
+    /// Adjust the attached images in place; `f` returns true if it changed
+    /// the one it was given. Since that may change a z-index, the images
+    /// are put back in z-index order afterwards. Returns true if any
+    /// image was changed.
+    pub fn update_images(&mut self, mut f: impl FnMut(&mut ImageCell) -> bool) -> bool {
+        let fat = match self.fat.as_mut() {
+            Some(fat) => fat,
+            None => return false,
+        };
+        let mut changed = false;
+        for im in fat.image.iter_mut() {
+            changed |= f(im);
+        }
+        if changed {
+            fat.image.sort_by_key(|im| im.z_index());
+        }
+        changed
     }
 
     /// Add an image attachement, preserving any existing attachments.

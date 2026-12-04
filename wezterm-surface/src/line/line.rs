@@ -1078,9 +1078,20 @@ impl Line {
         self.coerce_vec_storage().as_mut_slice()
     }
 
-    /// Return true if the line consists solely of whitespace cells
+    /// Return true if the line consists solely of whitespace cells.
+    /// A cell that displays an image is not whitespace, even though its
+    /// text is a space.
     pub fn is_whitespace(&self) -> bool {
-        self.visible_cells().all(|c| c.str() == " ")
+        self.visible_cells().all(|c| {
+            if c.str() != " " {
+                return false;
+            }
+            #[cfg(feature = "use_image")]
+            if c.attrs().images().is_some() {
+                return false;
+            }
+            true
+        })
     }
 
     /// Return true if the last cell in the line has the wrapped attribute,
