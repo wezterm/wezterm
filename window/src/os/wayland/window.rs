@@ -521,6 +521,13 @@ impl WindowOps for WaylandWindow {
         WaylandConnection::with_window_inner(self.0, move |inner| Ok(inner.restore()));
     }
 
+    fn request_drag_move(&self) {
+        WaylandConnection::with_window_inner(self.0, move |inner| {
+            inner.request_drag_move();
+            Ok(())
+        });
+    }
+
     fn config_did_change(&self, config: &ConfigHandle) {
         let config = config.clone();
         WaylandConnection::with_window_inner(self.0, move |inner| {
@@ -1282,6 +1289,24 @@ impl WaylandWindowInner {
         if let Some(window) = self.window.as_mut() {
             window.unset_maximized();
         }
+    }
+
+    fn request_drag_move(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let conn = Connection::get().unwrap().wayland();
+        let state = conn.wayland_state.borrow();
+        let Some(pointer) = state.pointer.as_ref() else {
+            return;
+        };
+        let pointer_data = pointer.pointer().data::<PointerUserData>().unwrap();
+        let seat = pointer_data.pdata.seat();
+        let serial = pointer_data.state.lock().unwrap().serial;
+        window.move_(seat, serial);
+        // The compositor takes an implicit grab for interactive move and will
+        // not deliver the corresponding pointer release event to this client.
+        self.mouse_buttons = MouseButtons::NONE;
     }
 
     fn config_did_change(&mut self, config: ConfigHandle) {

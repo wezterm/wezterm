@@ -3085,6 +3085,9 @@ impl TermWindow {
             }
             StartWindowDrag => {
                 self.window_drag_position = self.current_mouse_event.clone();
+                if let Some(ref window) = self.window {
+                    window.request_drag_move();
+                }
             }
             OpenLinkAtMouseCursor => {
                 self.do_open_link_at_mouse_cursor(pane);

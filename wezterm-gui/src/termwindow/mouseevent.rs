@@ -178,24 +178,31 @@ impl super::TermWindow {
 
             WMEK::Move => {
                 if let Some(start) = self.window_drag_position.as_ref() {
-                    // Dragging the window
-                    // Compute the distance since the initial event
-                    let delta_x = start.screen_coords.x - event.screen_coords.x;
-                    let delta_y = start.screen_coords.y - event.screen_coords.y;
+                    if event.mouse_buttons == ::window::MouseButtons::NONE {
+                        // A compositor-initiated drag (e.g. Wayland xdg_toplevel::move)
+                        // consumes the button release event.
+                        self.window_drag_position.take();
+                        self.current_mouse_buttons.clear();
+                    } else {
+                        // Dragging the window
+                        // Compute the distance since the initial event
+                        let delta_x = start.screen_coords.x - event.screen_coords.x;
+                        let delta_y = start.screen_coords.y - event.screen_coords.y;
 
-                    // Now compute a new window position.
-                    // We don't have a direct way to get the position,
-                    // but we can infer it by comparing the mouse coords
-                    // with the screen coords in the initial event.
-                    // This computes the original top_left position,
-                    // and applies the total drag delta to it.
-                    let top_left = ::window::ScreenPoint::new(
-                        (start.screen_coords.x - start.coords.x) - delta_x,
-                        (start.screen_coords.y - start.coords.y) - delta_y,
-                    );
-                    // and now tell the window to go there
-                    context.set_window_position(top_left);
-                    return;
+                        // Now compute a new window position.
+                        // We don't have a direct way to get the position,
+                        // but we can infer it by comparing the mouse coords
+                        // with the screen coords in the initial event.
+                        // This computes the original top_left position,
+                        // and applies the total drag delta to it.
+                        let top_left = ::window::ScreenPoint::new(
+                            (start.screen_coords.x - start.coords.x) - delta_x,
+                            (start.screen_coords.y - start.coords.y) - delta_y,
+                        );
+                        // and now tell the window to go there
+                        context.set_window_position(top_left);
+                        return;
+                    }
                 }
 
                 if let Some((item, start_event)) = self.dragging.take() {
@@ -688,6 +695,7 @@ impl super::TermWindow {
                                 } else {
                                     window.maximize();
                                 }
+                                return;
                             }
                         }
                     }
