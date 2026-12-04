@@ -155,10 +155,31 @@ impl PendingMouse {
                 vertical,
                 ..
             } => {
+                // Normalize the input into lines here, before the value is
+                // stored. Qt/Konsole do the same thing: a wheel notch is 120
+                // "angle" units, and one line is 40 of those units, so a
+                // notch is 3 lines. `discrete` already counts notches, which
+                // avoids relying on compositor-specific `absolute` units
+                // (Mutter uses 10 per notch, KWin uses 15). When `discrete`
+                // is absent, treat 10 surface units as one notch; that is the
+                // fallback that Qt's Wayland backend uses too.
+                const LINES_PER_NOTCH: f64 = 3.0;
+                const AXIS_UNITS_PER_NOTCH: f64 = 10.0;
+
+                let lines = |absolute: f64, discrete: i32| {
+                    if discrete != 0 {
+                        discrete as f64 * LINES_PER_NOTCH
+                    } else {
+                        absolute / AXIS_UNITS_PER_NOTCH * LINES_PER_NOTCH
+                    }
+                };
+
                 let changed = self.scroll.is_none();
                 let (x, y) = self.scroll.take().unwrap_or((0., 0.));
-                self.scroll
-                    .replace((x + horizontal.absolute, y + vertical.absolute));
+                self.scroll.replace((
+                    x + lines(horizontal.absolute, horizontal.discrete),
+                    y + lines(vertical.absolute, vertical.discrete),
+                ));
                 changed
             }
         }
