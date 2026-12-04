@@ -1394,3 +1394,80 @@ fn test_hyperlinks() {
         Compare::TEXT | Compare::ATTRS,
     );
 }
+
+/// Regression test for https://github.com/wezterm/wezterm/issues/6124:
+/// querying all 256 palette entries in a single OSC 4 sequence must return
+/// responses for every color index 0..=255 rather than truncating at 31.
+#[test]
+fn osc4_query_all_256_colors() {
+    struct SharedWriter {
+        buf: Arc<Mutex<Vec<u8>>>,
+        _done: std::sync::mpsc::Sender<()>,
+    }
+    impl std::io::Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.buf.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let mut term = Terminal::new(
+        TerminalSize::default(),
+        Arc::new(TestTermConfig { scrollback: 0 }),
+        "WezTerm",
+        "O_o",
+        Box::new(SharedWriter {
+            buf: Arc::clone(&output),
+            _done: done_tx,
+        }),
+    );
+
+    let mut query = String::from("\x1b]4");
+    for idx in 0..=255u8 {
+        query.push_str(&format!(";{};?", idx));
+    }
+    query.push_str("\x1b\\");
+
+    term.advance_bytes(query.as_bytes());
+    // Dropping `term` closes the ThreadedWriter channel; wait for the writer
+    // thread to drain all queued responses and drop `SharedWriter`.
+    drop(term);
+    let _ = done_rx.recv();
+
+    let written = output.lock().unwrap();
+    let mut parser = wezterm_escape_parser::parser::Parser::new();
+    let actions = parser.parse_as_vec(&written);
+    let mut indices = Vec::new();
+    for action in actions {
+        match action {
+            wezterm_escape_parser::Action::OperatingSystemCommand(osc) => match *osc {
+                OperatingSystemCommand::ChangeColorNumber(pairs) => {
+                    for pair in pairs {
+                        assert!(
+                            matches!(
+                                pair.color,
+                                wezterm_escape_parser::osc::ColorOrQuery::Color(_)
+                            ),
+                            "expected concrete color response for palette index {}",
+                            pair.palette_index
+                        );
+                        indices.push(pair.palette_index);
+                    }
+                }
+                other => panic!("unexpected OSC response: {:?}", other),
+            },
+            wezterm_escape_parser::Action::Esc(wezterm_escape_parser::Esc::Code(
+                wezterm_escape_parser::EscCode::StringTerminator,
+            )) => {}
+            other => panic!("unexpected response action: {:?}", other),
+        }
+    }
+
+    let expected: Vec<u8> = (0..=255u8).collect();
+    assert_eq!(indices, expected);
+}
