@@ -1,5 +1,8 @@
 .PHONY: all fmt build check test docs servedocs
 
+# TODO drop before PR
+export BUILD_OPTS = '--release'
+
 all: build
 
 test:
