@@ -1098,7 +1098,7 @@ impl LinearRgba {
             return Some(reduced_col);
         }
 
-        // Didn't find one that satifies the min_ratio, but did we find
+        // Didn't find one that satisfies the min_ratio, but did we find
         // one that is better than the existing ratio?
         if reduced_ratio > ratio {
             return Some(reduced_col);
