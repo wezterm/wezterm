@@ -418,11 +418,15 @@ impl TabBarState {
 
     /// Build a new tab bar from the current state
     /// mouse_x is some if the mouse is on the same row as the tab bar.
+    /// hovered_tab_idx is the index of the tab under the mouse, as resolved
+    /// by UI item hit testing; it is used in place of mouse_x to compute
+    /// tab hover state for the fancy tab bar, whose layout is in pixels.
     /// title_width is the total number of cell columns in the window.
     /// window allows access to the tabs associated with the window.
     pub fn new(
         title_width: usize,
         mouse_x: Option<usize>,
+        hovered_tab_idx: Option<usize>,
         tab_info: &[TabInformation],
         pane_info: &[PaneInformation],
         colors: Option<&TabBarColors>,
@@ -546,7 +550,12 @@ impl TabBarState {
         for (tab_idx, tab_title) in tab_titles.iter().enumerate() {
             let tab_title_len = tab_title.len.min(tab_width_max);
             let active = tab_idx == active_tab_no;
-            let hover = !active && is_tab_hover(mouse_x, x, tab_title_len);
+            let hover = !active
+                && if config.use_fancy_tab_bar {
+                    hovered_tab_idx == Some(tab_idx)
+                } else {
+                    is_tab_hover(mouse_x, x, tab_title_len)
+                };
 
             // Recompute the title so that it factors in both the hover state
             // and the adjusted maximum tab width based on available space.

@@ -1989,6 +1989,15 @@ impl TermWindow {
             None => false,
         };
 
+        // The fancy tab bar lays tabs out in pixels using the title font,
+        // so a terminal cell column doesn't tell us which tab is under the
+        // mouse; use the UI item that hit testing resolved instead.
+        let hovered_tab_idx = match self.last_ui_item.as_ref().map(|item| &item.item_type) {
+            Some(UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }))
+            | Some(UIItemType::CloseTab(tab_idx)) => Some(*tab_idx),
+            _ => None,
+        };
+
         let new_tab_bar = TabBarState::new(
             self.dimensions.pixel_width / self.render_metrics.cell_size.width as usize,
             if hovering_in_tab_bar {
@@ -1996,6 +2005,7 @@ impl TermWindow {
             } else {
                 None
             },
+            hovered_tab_idx,
             &tabs,
             &panes,
             self.config.resolved_palette.tab_bar.as_ref(),
