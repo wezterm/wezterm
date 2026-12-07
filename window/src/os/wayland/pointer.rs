@@ -90,12 +90,31 @@ impl PointerDataExt for PointerUserData {
     }
 }
 
+/// Fractional scroll accumulated by the backend, in terminal units.
+/// Kept separate from the whole units emitted as window events so slow/high-resolution
+/// motions adds up instead of being rounded away on each input event.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PendingScrollDelta {
+    /// Horizontal scroll, in columns.
+    pub(super) cols: f64,
+    /// Vertical scroll, in lines.
+    pub(super) lines: f64,
+}
+
+impl PendingScrollDelta {
+    /// Drops the accumulated fraction, e.g. when the pointer moves.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingMouse {
     window_id: usize,
     surface_coords: Option<(f64, f64)>,
     button: Vec<(MousePress, ButtonState)>,
-    scroll: Option<(f64, f64)>,
+    /// Scroll accumulated since the last dispatch.
+    scroll: PendingScrollDelta,
     in_window: bool,
 }
 
@@ -104,7 +123,7 @@ impl PendingMouse {
         Arc::new(Mutex::new(Self {
             window_id,
             button: vec![],
-            scroll: None,
+            scroll: PendingScrollDelta::default(),
             surface_coords: None,
             in_window: false,
         }))
@@ -125,6 +144,7 @@ impl PendingMouse {
             PointerEventKind::Motion { .. } => {
                 let changed = self.surface_coords.is_none();
                 self.surface_coords.replace(evt.position);
+                self.scroll.reset();
                 changed
             }
             PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
@@ -155,32 +175,37 @@ impl PendingMouse {
                 vertical,
                 ..
             } => {
-                // Normalize the input into lines here, before the value is
-                // stored. Qt/Konsole do the same thing: a wheel notch is 120
-                // "angle" units, and one line is 40 of those units, so a
-                // notch is 3 lines. `discrete` already counts notches, which
-                // avoids relying on compositor-specific `absolute` units
-                // (Mutter uses 10 per notch, KWin uses 15). When `discrete`
-                // is absent, treat 10 surface units as one notch; that is the
-                // fallback that Qt's Wayland backend uses too.
+                // Normalize the scroll input into terminal lines here, before the value is stored.
+                //
+                // - `discrete`, when present, counts effective scrolling notches.
+                // - `absolute` is in surface-local units, but how many per notch isn't defined by
+                //   the protocol (compositors vary: Mutter ~10, KWin ~15; Qt assumes 10).
+                //   => We fall back to 10 units like Qt.
+                const ABSOLUTE_SURFACE_UNITS_PER_NOTCH: f64 = 10.0;
                 const LINES_PER_NOTCH: f64 = 3.0;
-                const AXIS_UNITS_PER_NOTCH: f64 = 10.0;
-
-                let lines = |absolute: f64, discrete: i32| {
-                    if discrete != 0 {
-                        discrete as f64 * LINES_PER_NOTCH
+                let scroll_delta = |discrete: i32, absolute: f64| -> f64 {
+                    let notches = if discrete != 0 {
+                        discrete as f64
                     } else {
-                        absolute / AXIS_UNITS_PER_NOTCH * LINES_PER_NOTCH
-                    }
+                        absolute / ABSOLUTE_SURFACE_UNITS_PER_NOTCH
+                    };
+                    notches * LINES_PER_NOTCH
                 };
 
-                let changed = self.scroll.is_none();
-                let (x, y) = self.scroll.take().unwrap_or((0., 0.));
-                self.scroll.replace((
-                    x + lines(horizontal.absolute, horizontal.discrete),
-                    y + lines(vertical.absolute, vertical.discrete),
-                ));
-                changed
+                let lines_delta = scroll_delta(vertical.discrete, vertical.absolute);
+                let cols_delta = scroll_delta(horizontal.discrete, horizontal.absolute);
+
+                // Drop the carried fraction on a direction change, so it takes effect immediately.
+                if lines_delta.signum() != self.scroll.lines.signum() {
+                    self.scroll.lines = 0.0;
+                }
+                if cols_delta.signum() != self.scroll.cols.signum() {
+                    self.scroll.cols = 0.0;
+                }
+
+                self.scroll.lines += lines_delta;
+                self.scroll.cols += cols_delta;
+                true
             }
         }
     }
@@ -198,8 +223,17 @@ impl PendingMouse {
         pending.lock().unwrap().surface_coords.take()
     }
 
-    pub(super) fn scroll(pending: &Arc<Mutex<Self>>) -> Option<(f64, f64)> {
-        pending.lock().unwrap().scroll.take()
+    /// Takes the whole scroll accumulated so far, retaining the fractional
+    /// part for the next call.
+    pub(super) fn take_scroll(pending: &Arc<Mutex<Self>>) -> (i32, i32) {
+        let mut pending = pending.lock().unwrap();
+
+        let lines = pending.scroll.lines.trunc();
+        let cols = pending.scroll.cols.trunc();
+        pending.scroll.lines -= lines;
+        pending.scroll.cols -= cols;
+
+        (lines as i32, cols as i32)
     }
 
     pub(super) fn in_window(pending: &Arc<Mutex<Self>>) -> bool {

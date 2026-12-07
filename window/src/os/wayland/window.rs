@@ -312,8 +312,6 @@ impl WaylandWindow {
             window_state: WindowState::default(),
             last_mouse_coords: Point::new(0, 0),
             mouse_buttons: MouseButtons::NONE,
-            hscroll_remainder: 0.0,
-            vscroll_remainder: 0.0,
 
             modifiers: Modifiers::NONE,
             leds: KeyboardLedStatus::empty(),
@@ -591,8 +589,6 @@ pub struct WaylandWindowInner {
     window_state: WindowState,
     last_mouse_coords: Point,
     mouse_buttons: MouseButtons,
-    hscroll_remainder: f64,
-    vscroll_remainder: f64,
     modifiers: Modifiers,
     leds: KeyboardLedStatus,
     pub(super) key_repeat: Option<(u32, Arc<Mutex<KeyRepeatState>>)>,
@@ -772,47 +768,34 @@ impl WaylandWindowInner {
             self.events.dispatch(WindowEvent::MouseEvent(event));
         }
 
-        if let Some((value_x, value_y)) = PendingMouse::scroll(&pending_mouse) {
-            if value_x.signum() != self.hscroll_remainder.signum() {
-                // reset accumulator when changing scroll direction
-                self.hscroll_remainder = 0.0;
-            }
-            let scaled_x = value_x + self.hscroll_remainder;
-            let discrete_x = scaled_x.trunc();
-            self.hscroll_remainder = scaled_x - discrete_x;
-            if discrete_x != 0. {
-                let event = MouseEvent {
-                    kind: MouseEventKind::HorzWheel(-discrete_x as i16),
-                    coords: self.last_mouse_coords,
-                    screen_coords: ScreenPoint::new(
-                        self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                        self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                    ),
-                    mouse_buttons: self.mouse_buttons,
-                    modifiers: self.modifiers,
-                };
-                self.events.dispatch(WindowEvent::MouseEvent(event));
-            }
+        let (lines_delta, cols_delta) = PendingMouse::take_scroll(&pending_mouse);
 
-            if value_y.signum() != self.vscroll_remainder.signum() {
-                self.vscroll_remainder = 0.0;
-            }
-            let scaled_y = value_y + self.vscroll_remainder;
-            let discrete_y = scaled_y.trunc();
-            self.vscroll_remainder = scaled_y - discrete_y;
-            if discrete_y != 0. {
-                let event = MouseEvent {
-                    kind: MouseEventKind::VertWheel(-discrete_y as i16),
-                    coords: self.last_mouse_coords,
-                    screen_coords: ScreenPoint::new(
-                        self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                        self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                    ),
-                    mouse_buttons: self.mouse_buttons,
-                    modifiers: self.modifiers,
-                };
-                self.events.dispatch(WindowEvent::MouseEvent(event));
-            }
+        if cols_delta != 0 {
+            let event = MouseEvent {
+                kind: MouseEventKind::HorzWheel(-cols_delta as i16),
+                coords: self.last_mouse_coords,
+                screen_coords: ScreenPoint::new(
+                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                ),
+                mouse_buttons: self.mouse_buttons,
+                modifiers: self.modifiers,
+            };
+            self.events.dispatch(WindowEvent::MouseEvent(event));
+        }
+
+        if lines_delta != 0 {
+            let event = MouseEvent {
+                kind: MouseEventKind::VertWheel(-lines_delta as i16),
+                coords: self.last_mouse_coords,
+                screen_coords: ScreenPoint::new(
+                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                ),
+                mouse_buttons: self.mouse_buttons,
+                modifiers: self.modifiers,
+            };
+            self.events.dispatch(WindowEvent::MouseEvent(event));
         }
 
         if !PendingMouse::in_window(&pending_mouse) {
