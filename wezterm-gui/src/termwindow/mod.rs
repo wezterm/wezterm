@@ -1970,42 +1970,28 @@ impl TermWindow {
         let active_tab = tabs.iter().find(|t| t.is_active).cloned();
         let active_pane = panes.iter().find(|p| p.is_active).cloned();
 
-        let border = self.get_os_border();
-        let tab_bar_height = self.tab_bar_pixel_height().unwrap_or(0.);
-        let tab_bar_y = if self.config.tab_bar_at_bottom {
-            ((self.dimensions.pixel_height as f32) - (tab_bar_height + border.bottom.get() as f32))
-                .max(0.)
-        } else {
-            border.top.get() as f32
-        };
-
-        let tab_bar_height = self.tab_bar_pixel_height().unwrap_or(0.);
-
-        let hovering_in_tab_bar = match &self.current_mouse_event {
-            Some(event) => {
-                let mouse_y = event.coords.y as f32;
-                mouse_y >= tab_bar_y as f32 && mouse_y < tab_bar_y as f32 + tab_bar_height
-            }
-            None => false,
-        };
-
-        // The fancy tab bar lays tabs out in pixels using the title font,
-        // so a terminal cell column doesn't tell us which tab is under the
-        // mouse; use the UI item that hit testing resolved instead.
-        let hovered_tab_idx = match self.last_ui_item.as_ref().map(|item| &item.item_type) {
-            Some(UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }))
-            | Some(UIItemType::CloseTab(tab_idx)) => Some(*tab_idx),
+        // Take the hovered tab bar item from the UI item that hit testing
+        // resolved, the same one that clicks use. The terminal cell column
+        // under the mouse doesn't match the tab bar layout: it is offset by
+        // the window padding and border, and the fancy tab bar is laid out
+        // in pixels using the title font.
+        let hovered_ui_item = self
+            .last_ui_item
+            .as_ref()
+            .filter(|_| self.current_mouse_event.is_some());
+        let hovered_item = match hovered_ui_item.map(|item| &item.item_type) {
+            Some(UIItemType::TabBar(item)) => Some(item.clone()),
+            // Hovering a tab's close button counts as hovering that tab
+            Some(UIItemType::CloseTab(tab_idx)) => Some(TabBarItem::Tab {
+                tab_idx: *tab_idx,
+                active: false,
+            }),
             _ => None,
         };
 
         let new_tab_bar = TabBarState::new(
             self.dimensions.pixel_width / self.render_metrics.cell_size.width as usize,
-            if hovering_in_tab_bar {
-                Some(self.last_mouse_coords.0)
-            } else {
-                None
-            },
-            hovered_tab_idx,
+            hovered_item.as_ref(),
             &tabs,
             &panes,
             self.config.resolved_palette.tab_bar.as_ref(),
