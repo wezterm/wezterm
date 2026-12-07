@@ -31,7 +31,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use wezterm_color_types::LinearRgba;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::KeyboardLedStatus;
+use wezterm_input_types::{KeyboardLedStatus, SCROLL_LINES_PER_NOTCH};
 use winapi::shared::minwindef::*;
 use winapi::shared::ntdef::*;
 use winapi::shared::windef::*;
@@ -1917,8 +1917,10 @@ unsafe fn mouse_leave(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) 
 }
 
 lazy_static! {
-    static ref WHEEL_SCROLL_LINES: i16 = read_scroll_speed("WheelScrollLines").unwrap_or(3);
-    static ref WHEEL_SCROLL_CHARS: i16 = read_scroll_speed("WheelScrollChars").unwrap_or(3);
+    static ref WHEEL_SCROLL_LINES: i16 =
+        read_scroll_speed("WheelScrollLines").unwrap_or(SCROLL_LINES_PER_NOTCH);
+    static ref WHEEL_SCROLL_CHARS: i16 =
+        read_scroll_speed("WheelScrollChars").unwrap_or(SCROLL_LINES_PER_NOTCH);
 }
 
 fn read_scroll_speed(name: &str) -> io::Result<i16> {
@@ -1937,6 +1939,8 @@ unsafe fn mouse_wheel(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
     let screen_coords = ScreenPoint::new(coords.x, coords.y);
     let coords = screen_to_client(hwnd, screen_coords);
     let delta = GET_WHEEL_DELTA_WPARAM(wparam);
+    // The OS scroll-speed setting (lines per notch) scales the notch delta;
+    // high-resolution wheels report fractions of a notch, accumulated below.
     let scaled_delta = if msg == WM_MOUSEWHEEL {
         delta * (*WHEEL_SCROLL_LINES)
     } else {
@@ -1964,7 +1968,7 @@ unsafe fn mouse_wheel(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
             if position == 0 {
                 return Some(0);
             }
-            MouseEventKind::HorzWheel(position)
+            MouseEventKind::HorzScrollCols(position)
         } else {
             let mut inner = inner.borrow_mut();
             if inner.vscroll_remainder.signum() != remainder.signum() {
@@ -1984,7 +1988,7 @@ unsafe fn mouse_wheel(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
             if position == 0 {
                 return Some(0);
             }
-            MouseEventKind::VertWheel(position)
+            MouseEventKind::VertScrollLines(position)
         },
         coords,
         screen_coords,

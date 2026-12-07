@@ -772,7 +772,7 @@ impl WaylandWindowInner {
 
         if cols_delta != 0 {
             let event = MouseEvent {
-                kind: MouseEventKind::HorzWheel(-cols_delta as i16),
+                kind: MouseEventKind::HorzScrollCols(-cols_delta as i16),
                 coords: self.last_mouse_coords,
                 screen_coords: ScreenPoint::new(
                     self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
@@ -786,7 +786,7 @@ impl WaylandWindowInner {
 
         if lines_delta != 0 {
             let event = MouseEvent {
-                kind: MouseEventKind::VertWheel(-lines_delta as i16),
+                kind: MouseEventKind::VertScrollLines(-lines_delta as i16),
                 coords: self.last_mouse_coords,
                 screen_coords: ScreenPoint::new(
                     self.last_mouse_coords.x + self.dimensions.pixel_width as isize,

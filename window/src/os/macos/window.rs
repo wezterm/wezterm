@@ -2457,10 +2457,10 @@ impl WindowView {
             // to make the scroll speed feel a bit better.
             15.0
         } else {
-            // Whereas imprecise deltas report the number of lines scrolled,
-            // so we want to report those lines here wholesale.
+            // Whereas imprecise deltas report the number of lines scrolled.
             1.0
         };
+        // Divide by `scale` so the value is in terminal lines.
         let mut vert_delta = unsafe { nsevent.scrollingDeltaY() } / scale;
         let mut horz_delta = unsafe { nsevent.scrollingDeltaX() } / scale;
 
@@ -2510,9 +2510,9 @@ impl WindowView {
         }
 
         let kind = if vert_delta.abs() > horz_delta.abs() {
-            MouseEventKind::VertWheel(round_away_from_zero(vert_delta))
+            MouseEventKind::VertScrollLines(round_away_from_zero(vert_delta))
         } else {
-            MouseEventKind::HorzWheel(round_away_from_zero(horz_delta))
+            MouseEventKind::HorzScrollCols(round_away_from_zero(horz_delta))
         };
         Self::mouse_common(this, nsevent, kind);
     }

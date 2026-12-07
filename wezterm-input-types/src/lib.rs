@@ -1265,9 +1265,18 @@ pub enum MouseEventKind {
     Move,
     Press(MousePress),
     Release(MousePress),
-    VertWheel(i16),
-    HorzWheel(i16),
+    /// A vertical scroll, measured in terminal lines.
+    /// Positive scrolls up, towards older lines; negative scrolls down.
+    VertScrollLines(i16),
+    /// A horizontal scroll, measured in terminal columns.
+    /// Positive scrolls left, towards the left side; negative scrolls right.
+    HorzScrollCols(i16),
 }
+
+/// Default number of terminal lines that one wheel notch or tick moves the viewport.
+///
+/// Notch-based backends scale their notch count by this amount.
+pub const SCROLL_LINES_PER_NOTCH: i16 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseEvent {

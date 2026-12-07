@@ -11,7 +11,7 @@ use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_pointer::{ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Proxy, QueueHandle};
-use wezterm_input_types::MousePress;
+use wezterm_input_types::{MousePress, SCROLL_LINES_PER_NOTCH};
 
 use crate::wayland::SurfaceUserData;
 
@@ -182,14 +182,13 @@ impl PendingMouse {
                 //   the protocol (compositors vary: Mutter ~10, KWin ~15; Qt assumes 10).
                 //   => We fall back to 10 units like Qt.
                 const ABSOLUTE_SURFACE_UNITS_PER_NOTCH: f64 = 10.0;
-                const LINES_PER_NOTCH: f64 = 3.0;
                 let scroll_delta = |discrete: i32, absolute: f64| -> f64 {
                     let notches = if discrete != 0 {
                         discrete as f64
                     } else {
                         absolute / ABSOLUTE_SURFACE_UNITS_PER_NOTCH
                     };
-                    notches * LINES_PER_NOTCH
+                    notches * SCROLL_LINES_PER_NOTCH as f64
                 };
 
                 let lines_delta = scroll_delta(vertical.discrete, vertical.absolute);

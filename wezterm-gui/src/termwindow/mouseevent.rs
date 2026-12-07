@@ -552,7 +552,7 @@ impl super::TermWindow {
                 | TabBarItem::Tab { .. }
                 | TabBarItem::NewTabButton { .. } => {}
             },
-            WMEK::VertWheel(n) => {
+            WMEK::VertScrollLines(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {
                     self.activate_tab_relative(if n < 1 { 1 } else { -1 }, true)
                         .ok();
@@ -695,8 +695,8 @@ impl super::TermWindow {
                                 context.invalidate();
                             }
                         }
-                        WMEK::Release(_) | WMEK::HorzWheel(_) => {}
-                        WMEK::VertWheel(_) => {
+                        WMEK::Release(_) | WMEK::HorzScrollCols(_) => {}
+                        WMEK::VertScrollLines(_) => {
                             // Let wheel events route to the hovered pane,
                             // even if it doesn't have focus
                             pane = Arc::clone(&pos.pane);
@@ -755,7 +755,7 @@ impl super::TermWindow {
         }
 
         let allow_action = if self.is_click_to_focus_window || !is_focused {
-            matches!(&event.kind, WMEK::VertWheel(_) | WMEK::HorzWheel(_))
+            matches!(&event.kind, WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_))
         } else {
             true
         };
@@ -890,26 +890,28 @@ impl super::TermWindow {
                     None
                 }
             }
-            WMEK::VertWheel(amount) => Some(match *amount {
+            WMEK::VertScrollLines(amount) => Some(match *amount {
                 0 => return,
                 1.. => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelUp(*amount as usize),
+                    button: MouseButton::WheelUp(amount.unsigned_abs() as usize),
                 },
+                // Wheel buttons take a magnitude; the sign only picks the direction.
                 _ => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelDown(-amount as usize),
+                    button: MouseButton::WheelDown(amount.unsigned_abs() as usize),
                 },
             }),
-            WMEK::HorzWheel(amount) => Some(match *amount {
+            WMEK::HorzScrollCols(amount) => Some(match *amount {
                 0 => return,
                 1.. => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelLeft(*amount as usize),
+                    button: MouseButton::WheelLeft(amount.unsigned_abs() as usize),
                 },
+                // Wheel buttons take a magnitude; the sign only picks the direction.
                 _ => MouseEventTrigger::Down {
                     streak: 1,
-                    button: MouseButton::WheelRight(-amount as usize),
+                    button: MouseButton::WheelRight(amount.unsigned_abs() as usize),
                 },
             }),
         };
@@ -991,7 +993,7 @@ impl super::TermWindow {
         let mouse_event = wezterm_term::MouseEvent {
             kind: match event.kind {
                 WMEK::Move => TMEK::Move,
-                WMEK::VertWheel(_) | WMEK::HorzWheel(_) | WMEK::Press(_) => TMEK::Press,
+                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_) | WMEK::Press(_) => TMEK::Press,
                 WMEK::Release(_) => TMEK::Release,
             },
             button: match event.kind {
@@ -1007,18 +1009,18 @@ impl super::TermWindow {
                         TMB::None
                     }
                 }
-                WMEK::VertWheel(amount) => {
+                WMEK::VertScrollLines(amount) => {
                     if amount > 0 {
-                        TMB::WheelUp(amount as usize)
+                        TMB::WheelUp(amount.unsigned_abs() as usize)
                     } else {
-                        TMB::WheelDown((-amount) as usize)
+                        TMB::WheelDown(amount.unsigned_abs() as usize)
                     }
                 }
-                WMEK::HorzWheel(amount) => {
+                WMEK::HorzScrollCols(amount) => {
                     if amount > 0 {
-                        TMB::WheelLeft(amount as usize)
+                        TMB::WheelLeft(amount.unsigned_abs() as usize)
                     } else {
-                        TMB::WheelRight((-amount) as usize)
+                        TMB::WheelRight(amount.unsigned_abs() as usize)
                     }
                 }
             },

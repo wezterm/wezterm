@@ -25,7 +25,9 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use url::Url;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::{KeyCode, KeyEvent, KeyboardLedStatus, Modifiers};
+use wezterm_input_types::{
+    KeyCode, KeyEvent, KeyboardLedStatus, Modifiers, SCROLL_LINES_PER_NOTCH,
+};
 use xcb::x::{Atom, PropMode};
 use xcb::{Event, Xid};
 
@@ -451,15 +453,12 @@ impl XWindowInner {
                     return Ok(());
                 }
 
-                // Ideally this would be configurable, but it's currently a bit
-                // awkward to configure this layer, so let's just improve the
-                // default for now!
-                const LINES_PER_TICK: i16 = 5;
-
-                MouseEventKind::VertWheel(if b == 4 {
-                    LINES_PER_TICK
+                // Shared default; ideally configurable, but the window layer
+                // can't reach config yet.
+                MouseEventKind::VertScrollLines(if b == 4 {
+                    SCROLL_LINES_PER_NOTCH
                 } else {
-                    -LINES_PER_TICK
+                    -SCROLL_LINES_PER_NOTCH
                 })
             }
             _ => {
