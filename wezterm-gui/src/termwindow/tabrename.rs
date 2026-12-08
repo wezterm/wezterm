@@ -303,6 +303,30 @@ fn composition_active(status: &DeadKeyStatus) -> bool {
     matches!(status, DeadKeyStatus::Composing(text) if !text.is_empty())
 }
 
+fn visible_text_range(
+    positions: &[(usize, f32)],
+    cursor_index: usize,
+    view_start: usize,
+    width: f32,
+) -> (usize, usize) {
+    let mut start = positions
+        .iter()
+        .rposition(|(idx, _)| *idx <= view_start.min(positions[cursor_index].0))
+        .unwrap_or(0);
+    while start < cursor_index && positions[cursor_index].1 - positions[start].1 > width {
+        start += 1;
+    }
+    // Fill the space exposed by deleting, replacing or undoing scrolled text.
+    while start > 0 && positions.last().unwrap().1 - positions[start - 1].1 <= width {
+        start -= 1;
+    }
+    let end = (start..positions.len())
+        .take_while(|&idx| positions[idx].1 - positions[start].1 <= width)
+        .last()
+        .unwrap_or(start);
+    (start, end)
+}
+
 pub struct TabRename {
     tab_id: TabId,
     session: u64,
@@ -494,11 +518,14 @@ impl TabRename {
             }
         }
         let mut computed = vec![];
+        let field_height = anchor
+            .height()
+            .max(metrics.cell_size.height as f32 + 8. * scale);
         if narrow_tab {
             // Keep a usable editor beside a narrow tab rather than painting
             // over its neighbours or reducing input to a few visible letters.
             anchor.origin.y = if term_window.config.tab_bar_at_bottom {
-                anchor.min_y() - anchor.height() - 4. * scale
+                anchor.min_y() - field_height - 4. * scale
             } else {
                 anchor.max_y() + 4. * scale
             };
@@ -508,9 +535,6 @@ impl TabRename {
             .width()
             .max(40. * scale)
             .min((width - 8. * scale).max(1.));
-        let field_height = anchor
-            .height()
-            .max(metrics.cell_size.height as f32 + 8. * scale);
         let rect = euclid::rect(
             anchor.min_x().clamp(0., (width - field_width).max(0.)),
             anchor.min_y().clamp(0., (height - field_height).max(0.)),
@@ -573,21 +597,13 @@ impl TabRename {
             }
         };
         let cursor_index = measured.iter().position(|(idx, _)| *idx >= cursor).unwrap();
-        let mut start_index = measured
-            .iter()
-            .rposition(|(idx, _)| *idx <= input.view_start.min(cursor))
-            .unwrap_or(0);
-        while start_index < cursor_index
-            && measured[cursor_index].1 - measured[start_index].1 > available
-        {
-            start_index += 1;
-        }
+        let (start_index, end_index) =
+            visible_text_range(&measured, cursor_index, input.view_start, available);
         let start = measured[start_index].0;
-        input.view_start = start;
-        let end_index = (start_index..measured.len())
-            .take_while(|&idx| measured[idx].1 - measured[start_index].1 <= available)
-            .last()
-            .unwrap_or(start_index);
+        // Preedit offsets belong to temporary display text, not the buffer.
+        if composition.is_none() {
+            input.view_start = start;
+        }
         let end = measured[end_index].0;
         let mut x = text_x;
         let mut boundaries = vec![
@@ -811,7 +827,8 @@ impl Modal for TabRename {
                     &key.key.resolve(term_window.config.key_map_preference),
                 ) {
                     Key::Code(code) => {
-                        self.key_down(code, key.mods, term_window).ok();
+                        self.key_down(code, key.mods.remove_positional_mods(), term_window)
+                            .ok();
                     }
                     Key::Composed(text) => self.insert(&text, term_window),
                     Key::None => {}
@@ -835,6 +852,10 @@ impl Modal for TabRename {
         event: &MouseEvent,
         term_window: &mut TermWindow,
     ) -> anyhow::Result<bool> {
+        // Composition can start before the first paint establishes bounds.
+        if composition_active(&term_window.dead_key_status) {
+            return Ok(true);
+        }
         let rect = match self.bounds.get() {
             Some(rect) => rect,
             None => {
@@ -849,13 +870,6 @@ impl Modal for TabRename {
             && (event.coords.x as f32) < rect.max_x()
             && event.coords.y as f32 >= rect.min_y()
             && (event.coords.y as f32) < rect.max_y();
-        // The OS owns an in-progress IME composition. Do not turn its
-        // preview offsets into byte positions in the committed text.
-        // Keep its destination alive until it finishes; dismissing here
-        // could deliver the pending IME result to the terminal instead.
-        if composition_active(&term_window.dead_key_status) {
-            return Ok(true);
-        }
         let dragging = self.drag.borrow().is_some();
         if !inside
             && !dragging
@@ -1114,6 +1128,56 @@ mod tests {
         input.replace("專案 👩‍💻");
         assert_eq!(input.edit.text, "專案 👩‍💻");
         assert!(input.selection().is_empty());
+    }
+
+    fn measured_ascii(text: &str) -> Vec<(usize, f32)> {
+        assert!(text.is_ascii());
+        (0..=text.len()).map(|i| (i, i as f32 * 10.)).collect()
+    }
+
+    #[test]
+    fn rename_viewport_shows_a_short_replacement_of_a_scrolled_seed() {
+        for replacement in ["a", "dev", "api"] {
+            let mut input = Input::new("A long initial project title".into());
+            input.view_start = 20;
+            input.replace(replacement);
+            let positions = measured_ascii(&input.edit.text);
+            assert_eq!(
+                visible_text_range(&positions, input.edit.cursor, input.view_start, 80.),
+                (0, replacement.len())
+            );
+        }
+    }
+
+    #[test]
+    fn rename_viewport_fills_the_field_after_undo_and_backspace() {
+        let mut input = Input::new("dev".into());
+        input.replace("A much longer project title");
+        input.view_start = 20;
+        input.undo(false);
+        let positions = measured_ascii(&input.edit.text);
+        assert_eq!(
+            visible_text_range(&positions, input.edit.cursor, input.view_start, 80.),
+            (0, 3)
+        );
+
+        let mut input = Input::new("abcdefghij".into());
+        input.move_to(10, false);
+        input.view_start = 6;
+        input.delete(false, false);
+        let positions = measured_ascii(&input.edit.text);
+        assert_eq!(
+            visible_text_range(&positions, input.edit.cursor, input.view_start, 40.),
+            (5, 9)
+        );
+    }
+
+    #[test]
+    fn rename_viewport_uses_grapheme_boundaries_and_keeps_the_caret_visible() {
+        let positions = [(0, 0.), (3, 20.), (14, 40.), (15, 50.)];
+        assert_eq!(visible_text_range(&positions, 3, 0, 30.), (1, 3));
+        assert_eq!(visible_text_range(&positions, 1, 14, 30.), (1, 3));
+        assert_eq!(visible_text_range(&positions, 0, 14, 30.), (0, 1));
     }
 
     #[test]

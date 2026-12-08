@@ -216,6 +216,19 @@ fn suppress_modal_key(
     }
 }
 
+fn update_modal_keys(
+    keys_down: &mut std::collections::HashSet<u32>,
+    raw_code: u32,
+    key_is_down: bool,
+    release_expected: bool,
+) {
+    if !key_is_down {
+        keys_down.remove(&raw_code);
+    } else if release_expected {
+        keys_down.insert(raw_code);
+    }
+}
+
 #[cfg(test)]
 mod editor_key_tests {
     use super::*;
@@ -238,6 +251,25 @@ mod editor_key_tests {
         // A fresh Enter after release belongs to the terminal again.
         assert!(!suppress_modal_key(&mut keys_down, 13, true));
         assert!(!suppress_modal_key(&mut keys_down, 13, false));
+    }
+
+    #[test]
+    fn rename_raw_release_clears_a_key_without_a_cooked_release() {
+        let mut keys_down = std::collections::HashSet::new();
+        update_modal_keys(&mut keys_down, 65, true, true);
+        assert!(suppress_modal_key(&mut keys_down, 65, true));
+        update_modal_keys(&mut keys_down, 65, false, true);
+        assert!(!suppress_modal_key(&mut keys_down, 65, true));
+    }
+
+    #[test]
+    fn rename_shortcuts_without_keyup_do_not_swallow_the_next_key() {
+        let mut keys_down = std::collections::HashSet::new();
+        // AppKit omits keyUp for the non-modifier key in a Command shortcut.
+        update_modal_keys(&mut keys_down, 9, true, false);
+        assert!(!suppress_modal_key(&mut keys_down, 9, true));
+        update_modal_keys(&mut keys_down, 13, true, true);
+        assert!(suppress_modal_key(&mut keys_down, 13, true));
     }
 
     #[test]
@@ -517,6 +549,17 @@ impl super::TermWindow {
             .get_modal()
             .map_or(false, |modal| modal.captures_keyboard())
         {
+            // Only hardware events own held-key state. WM_CHAR/WM_IME_CHAR
+            // also carry a raw_code, but it is a character, not a virtual key.
+            // AppKit omits keyUp for Command shortcuts, so do not retain them.
+            let release_expected =
+                !(cfg!(target_os = "macos") && key.modifiers.contains(Modifiers::SUPER));
+            update_modal_keys(
+                &mut self.modal_keys_down,
+                key.raw_code,
+                key.key_is_down,
+                release_expected,
+            );
             // Let the OS compose/translate the key. Marking a raw key handled
             // here would suppress the subsequent character or IME event.
             return;
@@ -717,9 +760,6 @@ impl super::TermWindow {
         }
         if let Some(modal) = modal {
             if window_key.key_is_down {
-                if let Some(raw) = &window_key.raw {
-                    self.modal_keys_down.insert(raw.raw_code);
-                }
                 let mods = window_key.modifiers.remove_positional_mods();
                 let key = self.win_key_code_to_modal_key_code(&window_key.key);
                 let key = editor_shortcut_key(

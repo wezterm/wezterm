@@ -3195,6 +3195,12 @@ impl TermWindow {
                 );
             }
             PaneSelect(args) => {
+                if let Some(current) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
+                    current.focus_lost(self);
+                    if self.get_modal().is_some() {
+                        return Ok(PerformAssignmentResult::Handled);
+                    }
+                }
                 let modal = crate::termwindow::paneselect::PaneSelector::new(self, args);
                 self.set_modal(Rc::new(modal));
             }
