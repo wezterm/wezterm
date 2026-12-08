@@ -574,6 +574,7 @@ pub enum KeyAssignment {
     ScrollToTop,
     ScrollToBottom,
     ShowTabNavigator,
+    RenameTab,
     ShowDebugOverlay,
     HideApplication,
     QuitApplication,
@@ -650,6 +651,19 @@ pub enum KeyAssignment {
     Confirmation(Confirmation),
 }
 impl_lua_conversion_dynamic!(KeyAssignment);
+
+#[cfg(test)]
+mod rename_tab_tests {
+    use super::*;
+
+    #[test]
+    fn rename_tab_action_parses_from_lua() {
+        // Unit actions use the same dynamic conversion as the public Lua API.
+        let lua = mlua::Lua::new();
+        let action: KeyAssignment = lua.load("return 'RenameTab'").eval().unwrap();
+        assert_eq!(action, KeyAssignment::RenameTab);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, FromDynamic, ToDynamic)]
 pub struct SplitPane {

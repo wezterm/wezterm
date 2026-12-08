@@ -2325,6 +2325,27 @@ impl TermWindow {
         promise::spawn::spawn(future).detach();
     }
 
+    fn show_rename_tab(&mut self) {
+        let mux = Mux::get();
+        let tab = match mux.get_active_tab_for_window(self.mux_window_id) {
+            Some(tab) => tab,
+            None => return,
+        };
+
+        // Leave an existing tab-wide overlay and its input intact.
+        if self.tab_state(tab.tab_id()).overlay.is_some() {
+            return;
+        }
+
+        // Do not freeze a pane's automatic title into a custom title.
+        let initial_value = tab.get_title();
+        let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
+            crate::overlay::prompt::show_rename_tab_overlay(term, tab_id, initial_value)
+        });
+        self.assign_overlay(tab.tab_id(), overlay);
+        promise::spawn::spawn(future).detach();
+    }
+
     fn show_confirmation(&mut self, args: &Confirmation) {
         let mux = Mux::get();
         let tab = match mux.get_active_tab_for_window(self.mux_window_id) {
@@ -3161,6 +3182,7 @@ impl TermWindow {
                 self.set_modal(Rc::new(modal));
             }
             PromptInputLine(args) => self.show_prompt_input_line(args),
+            RenameTab => self.show_rename_tab(),
             InputSelector(args) => self.show_input_selector(args),
             Confirmation(args) => self.show_confirmation(args),
         };
