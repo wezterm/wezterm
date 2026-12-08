@@ -11,7 +11,7 @@ use config::{HsbTransform, TextStyle};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
-use termwiz::cell::{unicode_column_width, Blink};
+use termwiz::cell::{unicode_column_width, Blink, VerticalAlign};
 use termwiz::color::LinearRgba;
 use termwiz::surface::CursorShape;
 use wezterm_bidi::Direction;
@@ -147,6 +147,10 @@ impl crate::TermWindow {
                 palette: params.palette,
                 window_is_transparent: params.window_is_transparent,
                 reverse_video: params.dims.reverse_video,
+                apply_glyph_scales: params.pane.is_some()
+                    && params.line.is_single_width()
+                    && !params.use_pixel_positioning
+                    && !params.config.glyph_scales.is_empty(),
                 shape_key: &params.shape_key,
             };
 
@@ -888,6 +892,8 @@ impl crate::TermWindow {
                 &gl_state,
                 None,
                 &self.render_metrics,
+                params.apply_glyph_scales
+                    && cluster.attrs.vertical_align() == VerticalAlign::BaseLine,
             )?;
             let pixel_width = glyph_info
                 .iter()

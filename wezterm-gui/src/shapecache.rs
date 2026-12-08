@@ -2,13 +2,42 @@ use crate::customglyph::BlockKey;
 use crate::glyphcache::CachedGlyph;
 use config::TextStyle;
 use std::rc::Rc;
-use wezterm_font::shaper::GlyphInfo;
+use termwiz::cell::Presentation;
+use termwiz::cellcluster::CellCluster;
+use wezterm_font::shaper::{Direction, GlyphInfo};
 use wezterm_font::units::*;
 
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
 pub struct ShapeCacheKey {
     pub style: TextStyle,
     pub text: String,
+    pub glyph_scale_layout: Option<GlyphScaleLayout>,
+}
+
+#[derive(PartialEq, Eq, Hash, Clone, Debug)]
+pub struct GlyphScaleLayout {
+    right_to_left: bool,
+    emoji_presentation: bool,
+    cells: Vec<(usize, u8)>,
+}
+
+impl GlyphScaleLayout {
+    pub fn new(cluster: &CellCluster) -> Self {
+        Self {
+            right_to_left: cluster.direction == Direction::RightToLeft,
+            emoji_presentation: cluster.presentation == Presentation::Emoji,
+            cells: cluster
+                .text
+                .char_indices()
+                .map(|(byte_idx, _)| {
+                    (
+                        cluster.byte_to_cell_idx(byte_idx) - cluster.first_cell_idx,
+                        cluster.byte_to_cell_width(byte_idx),
+                    )
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -62,6 +91,7 @@ impl ShapedInfo {
 pub struct BorrowedShapeCacheKey<'a> {
     pub style: &'a TextStyle,
     pub text: &'a str,
+    pub glyph_scale_layout: Option<&'a GlyphScaleLayout>,
 }
 
 impl<'a> BorrowedShapeCacheKey<'a> {
@@ -69,6 +99,7 @@ impl<'a> BorrowedShapeCacheKey<'a> {
         ShapeCacheKey {
             style: self.style.clone(),
             text: self.text.to_owned(),
+            glyph_scale_layout: self.glyph_scale_layout.cloned(),
         }
     }
 }
@@ -82,6 +113,7 @@ impl ShapeCacheKeyTrait for ShapeCacheKey {
         BorrowedShapeCacheKey {
             style: &self.style,
             text: &self.text,
+            glyph_scale_layout: self.glyph_scale_layout.as_ref(),
         }
     }
 }
@@ -114,16 +146,56 @@ impl<'a> std::hash::Hash for dyn ShapeCacheKeyTrait + 'a {
 
 #[cfg(test)]
 mod test {
-    use crate::glyphcache::GlyphCache;
-    use crate::shapecache::{GlyphPosition, ShapedInfo};
+    use crate::glyphcache::{GlyphCache, GlyphRenderOptions};
+    use crate::shapecache::{GlyphPosition, GlyphScaleLayout, ShapedInfo};
     use crate::utilsprites::RenderMetrics;
     use config::{FontAttributes, TextStyle};
     use std::rc::Rc;
-    use termwiz::cell::CellAttributes;
+    use termwiz::cell::{CellAttributes, UnicodeVersion};
     use termwiz::surface::{Line, SEQ_ZERO};
     use wezterm_bidi::Direction;
     use wezterm_font::shaper::PresentationWidth;
     use wezterm_font::{FontConfiguration, LoadedFont};
+
+    #[test]
+    fn glyph_scale_layout_uses_each_stored_cell_width() {
+        let line = |text, wide| {
+            let unicode_version = UnicodeVersion {
+                version: 14,
+                ambiguous_are_wide: false,
+                cell_widths: Some(std::sync::Arc::new(std::collections::HashMap::from([(
+                    wide, 2,
+                )]))),
+            };
+            Line::from_text(
+                text,
+                &CellAttributes::default(),
+                SEQ_ZERO,
+                Some(&unicode_version),
+            )
+        };
+        let first_wide = line("\u{f17c}\u{f129}", 0xf17c);
+        let second_wide = line("\u{f17c}\u{f129}", 0xf129);
+        let shifted = line(" \u{f17c}\u{f129}", 0xf17c);
+        let first = first_wide.cluster(None);
+        let second = second_wide.cluster(None);
+        let shifted = shifted.cluster(None);
+        assert_eq!(first[0].text, second[0].text);
+        assert_eq!(first[0].width, second[0].width);
+        assert_ne!(
+            first_wide.compute_shape_hash(),
+            second_wide.compute_shape_hash()
+        );
+        assert_ne!(
+            GlyphScaleLayout::new(&first[0]),
+            GlyphScaleLayout::new(&second[0])
+        );
+        assert_ne!(first[0].first_cell_idx, shifted[1].first_cell_idx);
+        assert_eq!(
+            GlyphScaleLayout::new(&first[0]),
+            GlyphScaleLayout::new(&shifted[1])
+        );
+    }
 
     fn cluster_and_shape(
         render_metrics: &RenderMetrics,
@@ -164,11 +236,14 @@ mod test {
                     glyph_cache
                         .cached_glyph(
                             info,
-                            &style,
-                            followed_by_space,
+                            style,
                             font,
                             render_metrics,
-                            num_cells,
+                            GlyphRenderOptions {
+                                num_cells,
+                                followed_by_space,
+                                scale: None,
+                            },
                         )
                         .unwrap()
                 })

@@ -54,6 +54,10 @@ pub struct Config {
     #[dynamic(default = "default_font_size")]
     pub font_size: f64,
 
+    /// Scale factors for individual code points in terminal panes.
+    #[dynamic(default, validate = "validate_glyph_scales")]
+    pub glyph_scales: HashMap<char, f64>,
+
     #[dynamic(
         default = "default_one_point_oh_f64",
         validate = "validate_line_height"
@@ -2188,6 +2192,18 @@ fn validate_line_height(value: &f64) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn validate_glyph_scales(scales: &HashMap<char, f64>) -> Result<(), String> {
+    for (&codepoint, &scale) in scales {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(format!(
+                "glyph_scales for U+{:04X} must be a finite positive factor",
+                u32::from(codepoint)
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_domain_name(name: &str) -> Result<(), String> {

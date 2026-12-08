@@ -2,7 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use crate::customglyph::BlockKey;
-use crate::glyphcache::GlyphCache;
+use crate::glyphcache::{GlyphCache, GlyphRenderOptions};
 use crate::utilsprites::RenderMetrics;
 use ::window::*;
 use anyhow::{anyhow, Context};
@@ -980,10 +980,13 @@ pub fn run_ls_fonts(config: config::ConfigHandle, cmd: &LsFontsCommand) -> anyho
                 let cached_glyph = glyph_cache.cached_glyph(
                     &info,
                     &style,
-                    followed_by_space,
                     &font,
                     &render_metrics,
-                    info.num_cells,
+                    GlyphRenderOptions {
+                        num_cells: info.num_cells,
+                        followed_by_space,
+                        scale: None,
+                    },
                 )?;
 
                 let mut texture = cached_glyph.texture.clone();
