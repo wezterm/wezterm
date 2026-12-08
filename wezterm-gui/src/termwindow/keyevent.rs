@@ -181,6 +181,58 @@ pub enum Key {
     None,
 }
 
+fn editor_shortcut_key(key: Key, mods: Modifiers, physical: Option<::window::PhysKeyCode>) -> Key {
+    if mods.intersects(Modifiers::CTRL | Modifiers::SUPER)
+        && !mods.contains(Modifiers::ALT)
+        && matches!(&key, Key::Code(::termwiz::input::KeyCode::Char(c)) if !c.is_ascii())
+    {
+        use ::window::PhysKeyCode as P;
+        let letter = match physical {
+            Some(P::A) => Some('a'),
+            Some(P::C) => Some('c'),
+            Some(P::X) => Some('x'),
+            Some(P::V) => Some('v'),
+            Some(P::Z) => Some('z'),
+            Some(P::Y) => Some('y'),
+            Some(P::U) => Some('u'),
+            _ => None,
+        };
+        if let Some(letter) = letter {
+            return Key::Code(::termwiz::input::KeyCode::Char(letter));
+        }
+    }
+    key
+}
+
+#[cfg(test)]
+mod editor_key_tests {
+    use super::*;
+    #[test]
+    fn rename_shortcuts_work_with_non_latin_layouts_without_changing_altgr() {
+        let key = || Key::Code(::termwiz::input::KeyCode::Char('ф'));
+        assert!(matches!(
+            editor_shortcut_key(key(), Modifiers::CTRL, Some(::window::PhysKeyCode::A)),
+            Key::Code(::termwiz::input::KeyCode::Char('a'))
+        ));
+        assert!(matches!(
+            editor_shortcut_key(
+                key(),
+                Modifiers::CTRL | Modifiers::ALT,
+                Some(::window::PhysKeyCode::A)
+            ),
+            Key::Code(::termwiz::input::KeyCode::Char('ф'))
+        ));
+        assert!(matches!(
+            editor_shortcut_key(
+                Key::Code(::termwiz::input::KeyCode::Char('c')),
+                Modifiers::CTRL,
+                Some(::window::PhysKeyCode::I)
+            ),
+            Key::Code(::termwiz::input::KeyCode::Char('c'))
+        ));
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum OnlyKeyBindings {
     Yes,
@@ -428,6 +480,18 @@ impl super::TermWindow {
     }
 
     pub fn raw_key_event_impl(&mut self, key: RawKeyEvent, context: &dyn WindowOps) {
+        if self
+            .get_modal()
+            .map_or(false, |modal| modal.captures_keyboard())
+        {
+            // Let the OS compose/translate the key. Marking a raw key handled
+            // here would suppress the subsequent character or IME event.
+            return;
+        }
+        if !key.key_is_down && self.modal_keys_down.remove(&key.raw_code) {
+            key.set_handled();
+            return;
+        }
         // The leader key is a kind of modal modifier key.
         // It is allowed to be active for up to the leader timeout duration,
         // after which it auto-deactivates.
@@ -585,7 +649,14 @@ impl super::TermWindow {
     }
 
     pub fn composition_status(&self) -> &DeadKeyStatus {
-        &self.dead_key_status
+        if self
+            .get_modal()
+            .map_or(false, |modal| modal.captures_keyboard())
+        {
+            &DeadKeyStatus::None
+        } else {
+            &self.dead_key_status
+        }
     }
 
     fn leader_done(&mut self) {
@@ -597,6 +668,37 @@ impl super::TermWindow {
     }
 
     pub fn key_event_impl(&mut self, window_key: KeyEvent, context: &dyn WindowOps) {
+        if !window_key.key_is_down {
+            if let Some(raw) = &window_key.raw {
+                if self.modal_keys_down.remove(&raw.raw_code) {
+                    return;
+                }
+            }
+        }
+        if let Some(modal) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
+            if window_key.key_is_down {
+                if let Some(raw) = &window_key.raw {
+                    self.modal_keys_down.insert(raw.raw_code);
+                }
+                let mods = window_key.modifiers.remove_positional_mods();
+                let key = self.win_key_code_to_modal_key_code(&window_key.key);
+                let key = editor_shortcut_key(
+                    key,
+                    mods,
+                    window_key.raw.as_ref().and_then(|raw| raw.phys_code),
+                );
+                let result = match key {
+                    Key::Code(key) => modal.key_down(key, mods, self).map(|_| ()),
+                    Key::Composed(text) => modal.text_input(&text, self),
+                    Key::None => Ok(()),
+                };
+                if let Err(err) = result {
+                    log::error!("modal input: {err:#}");
+                }
+            }
+            context.invalidate();
+            return;
+        }
         let pane = match self.get_active_pane_or_overlay() {
             Some(pane) => pane,
             None => return,
@@ -724,6 +826,13 @@ impl super::TermWindow {
                 if !window_key.key_is_down {
                     return;
                 }
+                if let Some(modal) = self.get_modal() {
+                    if let Err(err) = modal.text_input(&s, self) {
+                        log::error!("failed to send composed text to modal: {err:#}");
+                    }
+                    context.invalidate();
+                    return;
+                }
                 if leader_active {
                     // Leader was pressed and this non-modifier keypress isn't
                     // a registered key binding; swallow this event and cancel
@@ -742,6 +851,23 @@ impl super::TermWindow {
                 context.invalidate();
             }
             Key::None => {}
+        }
+    }
+
+    pub(super) fn win_key_code_to_modal_key_code(&self, key: &::window::KeyCode) -> Key {
+        // A terminal's BS/DEL remapping must not change graphical text editing,
+        // including keys sent through the Lua perform_action API.
+        match (
+            self.win_key_code_to_termwiz_key_code(key),
+            self.config.swap_backspace_and_delete,
+        ) {
+            (Key::Code(::termwiz::input::KeyCode::Backspace), true) => {
+                Key::Code(::termwiz::input::KeyCode::Delete)
+            }
+            (Key::Code(::termwiz::input::KeyCode::Delete), true) => {
+                Key::Code(::termwiz::input::KeyCode::Backspace)
+            }
+            (key, _) => key,
         }
     }
 

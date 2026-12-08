@@ -31,7 +31,7 @@ upon the input.
 
 ## Example of interactively renaming the current tab
 
-For a built-in rename prompt that is also available in the Command Palette,
+For a built-in tab title editor that is also available in the Command Palette,
 see [RenameTab](RenameTab.md). The example below shows how to construct a
 custom prompt and callback instead.
 

@@ -1,35 +1,47 @@
 ---
 tags:
   - tab
-  - prompt
 ---
 
 # `RenameTab`
 
 {{since('nightly')}}
 
-Opens a prompt to rename the current tab. You can find **Rename tab...** in the
-Command Palette (the default shortcut is <kbd>CTRL</kbd> + <kbd>SHIFT</kbd> +
-<kbd>P</kbd>), without adding anything to your configuration.
-On macOS it is also available in the **Shell** menu.
+Edits the current tab's name directly in the tab bar, keeping the terminal pane
+visible. A narrow tab uses a larger editor immediately beside it. You can also
+double-click a tab, or right-click it and choose **Rename
+tab**. The right-click menu includes **Use automatic title** and **Tab Navigator**.
 
-The input is prefilled with the tab's custom title, or is empty if there is no
-custom title. Press <kbd>Enter</kbd> to apply the name, or <kbd>Escape</kbd> or
-<kbd>CTRL</kbd> + <kbd>C</kbd> to cancel without changing it. Submitting an empty
-line clears the custom title. With the default tab formatter, the tab then shows
-the active pane's title again.
+**Rename tab...** is available in the Command Palette (the default shortcut is
+<kbd>CTRL</kbd> + <kbd>SHIFT</kbd> + <kbd>P</kbd>) without any configuration. On
+macOS it is also available in the **Shell** menu.
 
-<kbd>CTRL</kbd> + <kbd>J</kbd> and <kbd>CTRL</kbd> + <kbd>M</kbd> also submit the
-input. <kbd>CTRL</kbd> + <kbd>D</kbd> cancels the prompt.
+The current name is selected when the editor opens, so typing replaces it.
+It starts with the custom title, or the active pane's title when the tab uses
+an automatic title. Press <kbd>Enter</kbd> to save or <kbd>Escape</kbd> to cancel.
+Clicking outside the editor or moving focus to another application saves the
+edit. Finish an active IME composition before clicking away from the field.
+Submitting the unchanged starting text writes nothing, so an automatic
+title continues to update.
 
-Names may contain Unicode and spaces, but not line breaks or control characters.
-Existing control characters are displayed as escaped text in the input; remove
-them before submitting, or cancel to leave the existing title unchanged.
+To restore the automatic title, press <kbd>Backspace</kbd> while the name is
+selected, then <kbd>Enter</kbd>, or choose **Use automatic title** from the
+tab's right-click menu. With the default formatter the tab shows its active
+pane's title again.
 
-The action keeps the identity of the tab selected when the prompt opened.
-Reordering or switching tabs does not change its target. If that tab is closed
-before the rename is applied, no other tab is renamed. Invoking the action while
-a tab-wide overlay is already open leaves that overlay intact.
+The editor supports mouse selection, arrow keys, Home/End, Shift to extend a
+selection, and standard copy, cut, paste and undo shortcuts. <kbd>CTRL</kbd> +
+<kbd>C</kbd> copies selected text; use <kbd>Escape</kbd> to cancel. Names may
+contain Unicode and spaces, but not line breaks or control characters. A
+clipboard paste may have trailing line endings, which are removed. Other
+invalid input is rejected without replacing the selected name. Existing
+controls are shown as escaped text, and leaving the starting text unchanged
+preserves the original title.
+
+The action retains the original tab's identity through a reorder or focus
+change. Closing that tab never renames another one. An existing tab-wide
+overlay or modal is left intact. With the tab bar hidden, a compact editor is
+shown at the top of the window.
 
 There is no default key binding for `RenameTab`. For example, to opt into
 <kbd>F2</kbd>:

@@ -77,9 +77,11 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
-* [RenameTab](config/lua/keyassignment/RenameTab.md) opens a tab-renaming prompt
-  from the Command Palette or a user-defined key binding. It has no default key
-  binding.
+* Edit tab names directly in the tab bar by double-clicking or choosing
+  **Rename tab** from the tab's right-click menu. The menu also offers
+  **Use automatic title** and **Tab Navigator**. The
+  [RenameTab](config/lua/keyassignment/RenameTab.md) action is available in the
+  Command Palette and can be assigned a shortcut; it has no default binding.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.
