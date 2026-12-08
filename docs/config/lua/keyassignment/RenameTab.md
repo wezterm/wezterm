@@ -20,7 +20,10 @@ The current name is selected when the editor opens, so typing replaces it.
 It starts with the custom title, or the active pane's title when the tab uses
 an automatic title. Press <kbd>Enter</kbd> to save or <kbd>Escape</kbd> to cancel.
 Clicking outside the editor or moving focus to another application saves the
-edit. Finish an active IME composition before clicking away from the field.
+edit. Opening another graphical modal also saves before switching to it.
+During an active IME composition the editor stays open, including across focus
+changes, until the composition finishes or is cancelled. Finish composition
+before clicking away or pressing Enter or Escape to close the field.
 Submitting the unchanged starting text writes nothing, so an automatic
 title continues to update.
 

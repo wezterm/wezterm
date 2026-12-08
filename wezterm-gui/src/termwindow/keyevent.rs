@@ -204,9 +204,42 @@ fn editor_shortcut_key(key: Key, mods: Modifiers, physical: Option<::window::Phy
     key
 }
 
+fn suppress_modal_key(
+    keys_down: &mut std::collections::HashSet<u32>,
+    raw_code: u32,
+    key_is_down: bool,
+) -> bool {
+    if key_is_down {
+        keys_down.contains(&raw_code)
+    } else {
+        keys_down.remove(&raw_code)
+    }
+}
+
 #[cfg(test)]
 mod editor_key_tests {
     use super::*;
+
+    #[test]
+    fn rename_held_keys_do_not_repeat_into_pane_after_editor_closes() {
+        // Holding Enter to save must not execute shell input on the next
+        // auto-repeat. The same applies to a typed key held during click-away.
+        let mut keys_down = [13, 65].iter().copied().collect();
+        assert!(suppress_modal_key(&mut keys_down, 13, true));
+        assert!(suppress_modal_key(&mut keys_down, 13, true));
+        assert!(suppress_modal_key(&mut keys_down, 65, true));
+        assert!(!suppress_modal_key(&mut keys_down, 66, true));
+    }
+
+    #[test]
+    fn rename_captured_keys_become_available_after_release() {
+        let mut keys_down = [13].iter().copied().collect();
+        assert!(suppress_modal_key(&mut keys_down, 13, false));
+        // A fresh Enter after release belongs to the terminal again.
+        assert!(!suppress_modal_key(&mut keys_down, 13, true));
+        assert!(!suppress_modal_key(&mut keys_down, 13, false));
+    }
+
     #[test]
     fn rename_shortcuts_work_with_non_latin_layouts_without_changing_altgr() {
         let key = || Key::Code(::termwiz::input::KeyCode::Char('ф'));
@@ -488,7 +521,7 @@ impl super::TermWindow {
             // here would suppress the subsequent character or IME event.
             return;
         }
-        if !key.key_is_down && self.modal_keys_down.remove(&key.raw_code) {
+        if suppress_modal_key(&mut self.modal_keys_down, key.raw_code, key.key_is_down) {
             key.set_handled();
             return;
         }
@@ -668,14 +701,21 @@ impl super::TermWindow {
     }
 
     pub fn key_event_impl(&mut self, window_key: KeyEvent, context: &dyn WindowOps) {
-        if !window_key.key_is_down {
-            if let Some(raw) = &window_key.raw {
-                if self.modal_keys_down.remove(&raw.raw_code) {
-                    return;
-                }
+        let modal = self.get_modal().filter(|modal| modal.captures_keyboard());
+        if let Some(raw) = &window_key.raw {
+            // Once the editor closes, keep swallowing its held keys through
+            // auto-repeat and release. While it is open, repeats still edit.
+            if (modal.is_none() || !window_key.key_is_down)
+                && suppress_modal_key(
+                    &mut self.modal_keys_down,
+                    raw.raw_code,
+                    window_key.key_is_down,
+                )
+            {
+                return;
             }
         }
-        if let Some(modal) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
+        if let Some(modal) = modal {
             if window_key.key_is_down {
                 if let Some(raw) = &window_key.raw {
                     self.modal_keys_down.insert(raw.raw_code);
@@ -824,13 +864,6 @@ impl super::TermWindow {
             }
             Key::Composed(s) => {
                 if !window_key.key_is_down {
-                    return;
-                }
-                if let Some(modal) = self.get_modal() {
-                    if let Err(err) = modal.text_input(&s, self) {
-                        log::error!("failed to send composed text to modal: {err:#}");
-                    }
-                    context.invalidate();
                     return;
                 }
                 if leader_active {

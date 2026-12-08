@@ -9,6 +9,7 @@ use crate::utilsprites::RenderMetrics;
 use config::keyassignment::{ClipboardCopyDestination, ClipboardPasteSource, KeyAssignment};
 use config::{Dimension, DimensionContext};
 use mux::tab::TabId;
+use mux::window::WindowId;
 use mux::Mux;
 use std::cell::{Cell, Ref, RefCell};
 use std::ops::Range;
@@ -304,6 +305,10 @@ fn pasted_title(text: &str) -> &str {
     text.trim_end_matches(['\r', '\n'])
 }
 
+fn composition_active(status: &DeadKeyStatus) -> bool {
+    matches!(status, DeadKeyStatus::Composing(text) if !text.is_empty())
+}
+
 pub struct TabRename {
     tab_id: TabId,
     session: u64,
@@ -371,13 +376,18 @@ impl TabRename {
     }
 
     fn finish(&self, term_window: &mut TermWindow, commit: bool) {
-        let title = if commit && self.target_index(term_window).is_some() {
+        let title = if commit {
             self.input.borrow().changed_title().map(str::to_owned)
         } else {
             None
         };
         term_window.cancel_modal();
-        commit_title(&Mux::get(), self.tab_id, title.as_deref());
+        commit_title_in_window(
+            &Mux::get(),
+            term_window.mux_window_id,
+            self.tab_id,
+            title.as_deref(),
+        );
         term_window.update_title_post_status();
     }
 
@@ -916,6 +926,9 @@ impl Modal for TabRename {
     }
 
     fn focus_lost(&self, term_window: &mut TermWindow) {
+        if self.mode.get() == Mode::Edit && composition_active(&term_window.dead_key_status) {
+            return;
+        }
         self.finish(term_window, self.mode.get() == Mode::Edit);
     }
     fn perform_assignment(&self, assignment: &KeyAssignment, term_window: &mut TermWindow) -> bool {
@@ -987,11 +1000,21 @@ impl Modal for TabRename {
             // preview offsets into byte positions in the committed text.
             // Keep its destination alive until it finishes; dismissing here
             // could deliver the pending IME result to the terminal instead.
-            if matches!(&term_window.dead_key_status, DeadKeyStatus::Composing(text) if !text.is_empty())
-            {
+            if composition_active(&term_window.dead_key_status) {
                 return Ok(true);
             }
             let dragging = self.drag.borrow().is_some();
+            if !inside
+                && !dragging
+                && matches!(
+                    event.kind,
+                    MouseEventKind::Move
+                        | MouseEventKind::VertWheel(_)
+                        | MouseEventKind::HorzWheel(_)
+                )
+            {
+                return Ok(false);
+            }
             match event.kind {
                 MouseEventKind::Press(MousePress::Left) if inside => {
                     let streak = term_window
@@ -1089,6 +1112,14 @@ impl Modal for TabRename {
         }
         if self.target_index(term_window).is_none() {
             self.finish(term_window, false);
+            return Ok(true);
+        }
+        // Let the OS finish or cancel composition before a subsequent Enter
+        // or Escape dismisses the field that must receive its result.
+        if self.mode.get() == Mode::Edit
+            && composition_active(&term_window.dead_key_status)
+            && matches!(key, KeyCode::Enter | KeyCode::Escape)
+        {
             return Ok(true);
         }
         if key == KeyCode::Escape {
@@ -1200,6 +1231,16 @@ impl Modal for TabRename {
             window.invalidate();
         }
     }
+}
+
+fn commit_title_in_window(mux: &Mux, window_id: WindowId, tab_id: TabId, title: Option<&str>) {
+    if !mux
+        .get_window(window_id)
+        .map_or(false, |window| window.get_tab_idx_for_id(tab_id).is_some())
+    {
+        return;
+    }
+    commit_title(mux, tab_id, title);
 }
 
 fn commit_title(mux: &Mux, tab_id: TabId, title: Option<&str>) {
@@ -1473,5 +1514,17 @@ mod tests {
         assert_eq!(other.get_title(), "other");
         commit_title(&mux, other.tab_id(), Some("bad\nname"));
         assert_eq!(other.get_title(), "other");
+    }
+
+    #[test]
+    fn rename_commit_requires_the_originating_window() {
+        // A captured tab may remain in the mux after its original window is
+        // gone. Existence of the tab alone must not authorize a title write.
+        let mux = Mux::new(None);
+        let tab = Arc::new(Tab::new(&TerminalSize::default()));
+        tab.set_title("original");
+        mux.add_tab_no_panes(&tab);
+        commit_title_in_window(&mux, 0, tab.tab_id(), Some("wrong window"));
+        assert_eq!(tab.get_title(), "original");
     }
 }

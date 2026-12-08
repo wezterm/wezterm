@@ -1881,7 +1881,15 @@ impl TermWindow {
         }
     }
 
-    pub fn set_modal(&self, modal: Rc<dyn Modal>) {
+    pub fn set_modal(&mut self, modal: Rc<dyn Modal>) {
+        if let Some(current) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
+            // Replacing a text editor is a focus change: settle its edit first.
+            // It may retain focus to receive an unfinished IME composition.
+            current.focus_lost(self);
+            if self.get_modal().is_some() {
+                return;
+            }
+        }
         self.modal.borrow_mut().replace(modal);
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
