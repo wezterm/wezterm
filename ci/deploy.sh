@@ -29,6 +29,9 @@ case $OSTYPE in
     rm -rf $zipdir $zipname
     mkdir $zipdir
     cp -r assets/macos/WezTerm.app $zipdir/
+    bundle_version=$(printf '%s' "${TAG_NAME#nightly-}" | sed 's/^v//' | cut -d- -f1-2 | tr '-' '.')
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $bundle_version" $zipdir/WezTerm.app/Contents/Info.plist
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bundle_version" $zipdir/WezTerm.app/Contents/Info.plist
     # Omit MetalANGLE for now; it's a bit laggy compared to CGL,
     # and on M1/Big Sur, CGL is implemented in terms of Metal anyway
     rm $zipdir/WezTerm.app/*.dylib
