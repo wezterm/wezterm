@@ -9,8 +9,9 @@ tags:
 
 Edits the current tab's name directly in the tab bar, keeping the terminal pane
 visible. A narrow tab uses a larger editor immediately beside it. You can also
-double-click a tab, or right-click it and choose **Rename
-tab**. The right-click menu includes **Use automatic title** and **Tab Navigator**.
+double-click a tab to rename it.
+
+![The tab title selected for inline editing](../../../screenshots/rename-tab.png)
 
 **Rename tab...** is available in the Command Palette (the default shortcut is
 <kbd>CTRL</kbd> + <kbd>SHIFT</kbd> + <kbd>P</kbd>) without any configuration. On
@@ -28,8 +29,7 @@ Submitting the unchanged starting text writes nothing, so an automatic
 title continues to update.
 
 To restore the automatic title, press <kbd>Backspace</kbd> while the name is
-selected, then <kbd>Enter</kbd>, or choose **Use automatic title** from the
-tab's right-click menu. With the default formatter the tab shows its active
+selected, then <kbd>Enter</kbd>. With the default formatter the tab shows its active
 pane's title again.
 
 The editor supports mouse selection, arrow keys, Home/End, Shift to extend a

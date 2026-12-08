@@ -559,8 +559,8 @@ impl super::TermWindow {
                 | TabBarItem::WindowButton(_) => {}
             },
             WMEK::Press(MousePress::Right) => match item {
-                TabBarItem::Tab { tab_idx, .. } => {
-                    self.show_tab_context_menu(tab_idx, event.coords);
+                TabBarItem::Tab { .. } => {
+                    self.show_tab_navigator();
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Right);

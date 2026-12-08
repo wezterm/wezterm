@@ -2379,26 +2379,6 @@ impl TermWindow {
         }
     }
 
-    fn show_tab_context_menu(&mut self, tab_idx: usize, position: ::window::Point) {
-        if self.get_modal().is_some() {
-            return;
-        }
-        let mux = Mux::get();
-        let tab_id = match mux.get_window(self.mux_window_id) {
-            Some(window) => match window.get_tab_at_idx(tab_idx) {
-                Some(tab) => tab.tab_id(),
-                None => return,
-            },
-            None => return,
-        };
-        if self.tab_state(tab_id).overlay.is_some() {
-            return;
-        }
-        if let Some(menu) = tabrename::TabRename::context_menu(self, tab_id, position) {
-            self.set_modal(Rc::new(menu));
-        }
-    }
-
     fn show_confirmation(&mut self, args: &Confirmation) {
         let mux = Mux::get();
         let tab = match mux.get_active_tab_for_window(self.mux_window_id) {

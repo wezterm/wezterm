@@ -275,12 +275,6 @@ impl Input {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Edit,
-    Menu,
-}
-
 #[derive(Clone, Copy)]
 enum SelectionKind {
     Character,
@@ -313,9 +307,6 @@ pub struct TabRename {
     tab_id: TabId,
     session: u64,
     input: RefCell<Input>,
-    mode: Cell<Mode>,
-    menu_origin: Cell<Option<(f32, f32)>>,
-    menu_row: Cell<usize>,
     elements: RefCell<Vec<ComputedElement>>,
     bounds: Cell<Option<RectF>>,
     caret: Cell<Option<window::Rect>>,
@@ -345,9 +336,6 @@ impl TabRename {
             tab_id,
             session: NEXT_EDITOR.fetch_add(1, Ordering::Relaxed),
             input: RefCell::new(Input::new(visible_title(&title))),
-            mode: Cell::new(Mode::Edit),
-            menu_origin: Cell::new(None),
-            menu_row: Cell::new(0),
             elements: RefCell::new(vec![]),
             bounds: Cell::new(None),
             caret: Cell::new(None),
@@ -355,18 +343,6 @@ impl TabRename {
             drag: RefCell::new(None),
             measured: RefCell::new(None),
         })
-    }
-
-    pub fn context_menu(
-        term_window: &TermWindow,
-        tab_id: TabId,
-        position: window::Point,
-    ) -> Option<Self> {
-        let menu = Self::new(term_window, tab_id)?;
-        menu.mode.set(Mode::Menu);
-        menu.menu_origin
-            .set(Some((position.x as f32, position.y as f32)));
-        Some(menu)
     }
 
     fn target_index(&self, term_window: &TermWindow) -> Option<usize> {
@@ -397,16 +373,11 @@ impl TabRename {
             self.finish(term_window, false);
             return;
         }
-        if self.mode.get() == Mode::Edit {
-            self.input.borrow_mut().replace(text);
-            self.reconfigure(term_window);
-        }
+        self.input.borrow_mut().replace(text);
+        self.reconfigure(term_window);
     }
 
     fn copy(&self, term_window: &mut TermWindow, destination: ClipboardCopyDestination, cut: bool) {
-        if self.mode.get() != Mode::Edit {
-            return;
-        }
         let selected = self.input.borrow().selected_text().to_owned();
         if !selected.is_empty() {
             term_window.copy_to_clipboard(destination, selected);
@@ -417,9 +388,6 @@ impl TabRename {
     }
 
     fn paste(&self, term_window: &TermWindow, source: ClipboardPasteSource) {
-        if self.mode.get() != Mode::Edit {
-            return;
-        }
         let window = match term_window.window.as_ref() {
             Some(window) => window.clone(),
             None => return,
@@ -446,42 +414,6 @@ impl TabRename {
             }
         })
         .detach();
-    }
-
-    fn menu_action(&self, term_window: &mut TermWindow) {
-        match self.menu_row.get() {
-            0 => {
-                if let Some(index) = self.target_index(term_window) {
-                    let editor = match Self::new(term_window, self.tab_id) {
-                        Some(editor) => editor,
-                        None => {
-                            self.finish(term_window, false);
-                            return;
-                        }
-                    };
-                    term_window.activate_tab(index as isize).ok();
-                    *self.input.borrow_mut() = editor.input.into_inner();
-                    self.mode.set(Mode::Edit);
-                    self.bounds.set(None);
-                    self.caret.set(None);
-                    self.reconfigure(term_window);
-                } else {
-                    self.finish(term_window, false);
-                }
-            }
-            1 => {
-                if self.target_index(term_window).is_some() {
-                    if let Some(tab) = Mux::get().get_tab(self.tab_id) {
-                        tab.set_title("");
-                    }
-                }
-                self.finish(term_window, false);
-            }
-            _ => {
-                self.finish(term_window, false);
-                term_window.show_tab_navigator();
-            }
-        }
     }
 
     fn hit_index(&self, x: f32) -> usize {
@@ -562,70 +494,6 @@ impl TabRename {
             }
         }
         let mut computed = vec![];
-        if self.mode.get() == Mode::Menu {
-            let menu_width = (220. * scale).min((width - 8. * scale).max(1.));
-            let row_height = metrics.cell_size.height as f32 + 12. * scale;
-            let menu_height = row_height * 3. + 2.;
-            let (x, y) = self
-                .menu_origin
-                .get()
-                .unwrap_or((anchor.min_x(), anchor.max_y()));
-            let rect = euclid::rect(
-                x.clamp(0., (width - menu_width).max(0.)),
-                y.clamp(0., (height - menu_height).max(0.)),
-                menu_width,
-                menu_height,
-            );
-            self.bounds.set(Some(rect));
-            self.caret.set(None);
-            computed.push(compute_element(
-                term_window,
-                &metrics,
-                rect,
-                Element::new(&font, ElementContent::Text(String::new()))
-                    .min_width(Some(Dimension::Pixels((rect.width() - 2.).max(0.))))
-                    .min_height(Some(Dimension::Pixels((rect.height() - 2.).max(0.))))
-                    .border(BoxDimension::new(Dimension::Pixels(1.)))
-                    .colors(ElementColors {
-                        border: BorderColor::new(accent),
-                        ..colors(fg, bg)
-                    }),
-            )?);
-            for (row, label) in ["Rename tab", "Use automatic title", "Tab Navigator"]
-                .iter()
-                .enumerate()
-            {
-                let rect = euclid::rect(
-                    rect.min_x() + 1.,
-                    rect.min_y() + 1. + row as f32 * row_height,
-                    menu_width - 2.,
-                    row_height,
-                );
-                let (text, background) = if row == self.menu_row.get() {
-                    (selected_fg, selected_bg)
-                } else {
-                    (fg, bg)
-                };
-                computed.push(compute_element(
-                    term_window,
-                    &metrics,
-                    rect,
-                    Element::new(&font, ElementContent::Text(label.to_string()))
-                        .min_width(Some(Dimension::Pixels(
-                            (rect.width() - 20. * scale).max(0.),
-                        )))
-                        .padding(BoxDimension {
-                            left: Dimension::Pixels(10. * scale),
-                            right: Dimension::Pixels(10. * scale),
-                            top: Dimension::Pixels(6. * scale),
-                            bottom: Dimension::Pixels(6. * scale),
-                        })
-                        .colors(colors(text, background)),
-                )?);
-            }
-            return Ok(computed);
-        }
-
         if narrow_tab {
             // Keep a usable editor beside a narrow tab rather than painting
             // over its neighbours or reducing input to a few visible letters.
@@ -926,10 +794,10 @@ impl Modal for TabRename {
     }
 
     fn focus_lost(&self, term_window: &mut TermWindow) {
-        if self.mode.get() == Mode::Edit && composition_active(&term_window.dead_key_status) {
+        if composition_active(&term_window.dead_key_status) {
             return;
         }
-        self.finish(term_window, self.mode.get() == Mode::Edit);
+        self.finish(term_window, true);
     }
     fn perform_assignment(&self, assignment: &KeyAssignment, term_window: &mut TermWindow) -> bool {
         match assignment {
@@ -971,7 +839,7 @@ impl Modal for TabRename {
             Some(rect) => rect,
             None => {
                 if matches!(event.kind, MouseEventKind::Press(_)) {
-                    self.finish(term_window, self.mode.get() == Mode::Edit);
+                    self.finish(term_window, true);
                     return Ok(false);
                 }
                 return Ok(true);
@@ -981,117 +849,98 @@ impl Modal for TabRename {
             && (event.coords.x as f32) < rect.max_x()
             && event.coords.y as f32 >= rect.min_y()
             && (event.coords.y as f32) < rect.max_y();
-        if self.mode.get() == Mode::Menu {
-            if inside {
-                let row_height = (rect.height() - 2.) / 3.;
-                let row = (((event.coords.y as f32 - rect.min_y() - 1.) / row_height).max(0.)
-                    as usize)
-                    .min(2);
-                self.menu_row.set(row);
-                if event.kind == MouseEventKind::Press(MousePress::Left) {
-                    self.menu_action(term_window);
-                }
-            } else if matches!(event.kind, MouseEventKind::Press(_)) {
-                self.finish(term_window, false);
-                return Ok(false);
-            }
-        } else {
-            // The OS owns an in-progress IME composition. Do not turn its
-            // preview offsets into byte positions in the committed text.
-            // Keep its destination alive until it finishes; dismissing here
-            // could deliver the pending IME result to the terminal instead.
-            if composition_active(&term_window.dead_key_status) {
-                return Ok(true);
-            }
-            let dragging = self.drag.borrow().is_some();
-            if !inside
-                && !dragging
-                && matches!(
-                    event.kind,
-                    MouseEventKind::Move
-                        | MouseEventKind::VertWheel(_)
-                        | MouseEventKind::HorzWheel(_)
-                )
-            {
-                return Ok(false);
-            }
-            match event.kind {
-                MouseEventKind::Press(MousePress::Left) if inside => {
-                    let streak = term_window
-                        .last_mouse_click
-                        .as_ref()
-                        .map(|click| click.streak)
-                        .unwrap_or(1);
-                    let index = if streak == 2 {
-                        self.hit_grapheme(event.coords.x as f32)
-                    } else {
-                        self.hit_index(event.coords.x as f32)
-                    };
-                    let mut input = self.input.borrow_mut();
-                    let kind = match streak {
-                        2 => {
-                            input.select_word(index);
-                            SelectionKind::Word
-                        }
-                        3 => {
-                            input.select_all();
-                            SelectionKind::All
-                        }
-                        _ => {
-                            input
-                                .move_to(index, event.modifiers.contains(window::Modifiers::SHIFT));
-                            SelectionKind::Character
-                        }
-                    };
-                    *self.drag.borrow_mut() = Some(SelectionDrag {
-                        origin: (event.coords.x, event.coords.y),
-                        kind,
-                        base: input.selection(),
-                    });
-                }
-                MouseEventKind::Move if dragging => {
-                    if !event.mouse_buttons.contains(window::MouseButtons::LEFT) {
-                        self.drag.borrow_mut().take();
-                        return Ok(true);
+        // The OS owns an in-progress IME composition. Do not turn its
+        // preview offsets into byte positions in the committed text.
+        // Keep its destination alive until it finishes; dismissing here
+        // could deliver the pending IME result to the terminal instead.
+        if composition_active(&term_window.dead_key_status) {
+            return Ok(true);
+        }
+        let dragging = self.drag.borrow().is_some();
+        if !inside
+            && !dragging
+            && matches!(
+                event.kind,
+                MouseEventKind::Move | MouseEventKind::VertWheel(_) | MouseEventKind::HorzWheel(_)
+            )
+        {
+            return Ok(false);
+        }
+        match event.kind {
+            MouseEventKind::Press(MousePress::Left) if inside => {
+                let streak = term_window
+                    .last_mouse_click
+                    .as_ref()
+                    .map(|click| click.streak)
+                    .unwrap_or(1);
+                let index = if streak == 2 {
+                    self.hit_grapheme(event.coords.x as f32)
+                } else {
+                    self.hit_index(event.coords.x as f32)
+                };
+                let mut input = self.input.borrow_mut();
+                let kind = match streak {
+                    2 => {
+                        input.select_word(index);
+                        SelectionKind::Word
                     }
-                    let drag = self.drag.borrow();
-                    let drag = drag.as_ref().unwrap();
-                    if (event.coords.x - drag.origin.0).abs() < 3
-                        && (event.coords.y - drag.origin.1).abs() < 3
-                    {
-                        return Ok(true);
+                    3 => {
+                        input.select_all();
+                        SelectionKind::All
                     }
-                    let index = self.hit_index(event.coords.x as f32);
-                    let mut input = self.input.borrow_mut();
-                    match drag.kind {
-                        SelectionKind::All => input.select_all(),
-                        SelectionKind::Word => input.extend_word_selection(
-                            &drag.base,
-                            self.hit_grapheme(event.coords.x as f32),
-                        ),
-                        SelectionKind::Character => {
-                            if event.coords.x as f32 >= rect.max_x() - 4. {
-                                input.move_horizontal(true, true, false);
-                            } else if (event.coords.x as f32) < rect.min_x() + 4. {
-                                input.move_horizontal(false, true, false);
-                            } else {
-                                input.move_to(index, true);
-                            }
-                        }
+                    _ => {
+                        input.move_to(index, event.modifiers.contains(window::Modifiers::SHIFT));
+                        SelectionKind::Character
                     }
-                }
-                MouseEventKind::Release(MousePress::Left) => {
+                };
+                *self.drag.borrow_mut() = Some(SelectionDrag {
+                    origin: (event.coords.x, event.coords.y),
+                    kind,
+                    base: input.selection(),
+                });
+            }
+            MouseEventKind::Move if dragging => {
+                if !event.mouse_buttons.contains(window::MouseButtons::LEFT) {
                     self.drag.borrow_mut().take();
+                    return Ok(true);
                 }
-                MouseEventKind::Press(_) if !inside => {
-                    self.finish(term_window, true);
-                    return Ok(false);
+                let drag = self.drag.borrow();
+                let drag = drag.as_ref().unwrap();
+                if (event.coords.x - drag.origin.0).abs() < 3
+                    && (event.coords.y - drag.origin.1).abs() < 3
+                {
+                    return Ok(true);
                 }
-                _ => {}
+                let index = self.hit_index(event.coords.x as f32);
+                let mut input = self.input.borrow_mut();
+                match drag.kind {
+                    SelectionKind::All => input.select_all(),
+                    SelectionKind::Word => input.extend_word_selection(
+                        &drag.base,
+                        self.hit_grapheme(event.coords.x as f32),
+                    ),
+                    SelectionKind::Character => {
+                        if event.coords.x as f32 >= rect.max_x() - 4. {
+                            input.move_horizontal(true, true, false);
+                        } else if (event.coords.x as f32) < rect.min_x() + 4. {
+                            input.move_horizontal(false, true, false);
+                        } else {
+                            input.move_to(index, true);
+                        }
+                    }
+                }
             }
+            MouseEventKind::Release(MousePress::Left) => {
+                self.drag.borrow_mut().take();
+            }
+            MouseEventKind::Press(_) if !inside => {
+                self.finish(term_window, true);
+                return Ok(false);
+            }
+            _ => {}
         }
         if let Some(window) = &term_window.window {
-            window.set_cursor(Some(if inside && self.mode.get() == Mode::Edit {
+            window.set_cursor(Some(if inside {
                 CursorIcon::Text
             } else {
                 CursorIcon::Default
@@ -1116,24 +965,13 @@ impl Modal for TabRename {
         }
         // Let the OS finish or cancel composition before a subsequent Enter
         // or Escape dismisses the field that must receive its result.
-        if self.mode.get() == Mode::Edit
-            && composition_active(&term_window.dead_key_status)
+        if composition_active(&term_window.dead_key_status)
             && matches!(key, KeyCode::Enter | KeyCode::Escape)
         {
             return Ok(true);
         }
         if key == KeyCode::Escape {
             self.finish(term_window, false);
-            return Ok(true);
-        }
-        if self.mode.get() == Mode::Menu {
-            match key {
-                KeyCode::UpArrow => self.menu_row.set((self.menu_row.get() + 2) % 3),
-                KeyCode::DownArrow => self.menu_row.set((self.menu_row.get() + 1) % 3),
-                KeyCode::Enter => self.menu_action(term_window),
-                _ => {}
-            }
-            self.reconfigure(term_window);
             return Ok(true);
         }
         if key == KeyCode::Enter {
