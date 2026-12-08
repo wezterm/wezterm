@@ -229,6 +229,14 @@ fn update_modal_keys(
     }
 }
 
+fn modal_key_has_release(
+    physical: Option<::window::PhysKeyCode>,
+    modifiers: Modifiers,
+    command_keyup_missing: bool,
+) -> bool {
+    physical.is_some() && !(command_keyup_missing && modifiers.contains(Modifiers::SUPER))
+}
+
 #[cfg(test)]
 mod editor_key_tests {
     use super::*;
@@ -270,6 +278,26 @@ mod editor_key_tests {
         assert!(!suppress_modal_key(&mut keys_down, 9, true));
         update_modal_keys(&mut keys_down, 13, true, true);
         assert!(suppress_modal_key(&mut keys_down, 13, true));
+    }
+
+    #[test]
+    fn rename_virtual_ime_keys_and_command_shortcuts_are_not_retained() {
+        assert!(!modal_key_has_release(None, Modifiers::NONE, false));
+        assert!(!modal_key_has_release(
+            Some(::window::PhysKeyCode::V),
+            Modifiers::SUPER,
+            true
+        ));
+        assert!(modal_key_has_release(
+            Some(::window::PhysKeyCode::V),
+            Modifiers::CTRL,
+            true
+        ));
+        assert!(modal_key_has_release(
+            Some(::window::PhysKeyCode::Return),
+            Modifiers::NONE,
+            false
+        ));
     }
 
     #[test]
@@ -553,7 +581,7 @@ impl super::TermWindow {
             // also carry a raw_code, but it is a character, not a virtual key.
             // AppKit omits keyUp for Command shortcuts, so do not retain them.
             let release_expected =
-                !(cfg!(target_os = "macos") && key.modifiers.contains(Modifiers::SUPER));
+                modal_key_has_release(key.phys_code, key.modifiers, cfg!(target_os = "macos"));
             update_modal_keys(
                 &mut self.modal_keys_down,
                 key.raw_code,
