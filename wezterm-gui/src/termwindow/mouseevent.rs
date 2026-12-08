@@ -187,6 +187,23 @@ impl super::TermWindow {
             _ => {}
         }
 
+        if let Some(modal) = self.get_modal() {
+            match modal.mouse_event(&event, self) {
+                Ok(true) => {
+                    if matches!(event.kind, WMEK::Press(_)) {
+                        self.last_tab_press = None;
+                        self.current_mouse_capture = Some(MouseCapture::UI);
+                    }
+                    return;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!("modal mouse event: {err:#}");
+                    return;
+                }
+            }
+        }
+
         let prior_ui_item = self.last_ui_item.clone();
 
         let ui_item = if matches!(self.current_mouse_capture, None | Some(MouseCapture::UI)) {
@@ -216,6 +233,14 @@ impl super::TermWindow {
             None
         };
 
+        if matches!(event.kind, WMEK::Press(_))
+            && !matches!(
+                ui_item.as_ref().map(|item| &item.item_type),
+                Some(UIItemType::TabBar(TabBarItem::Tab { .. }))
+            )
+        {
+            self.last_tab_press = None;
+        }
         if let Some(item) = ui_item.clone() {
             if capture_mouse {
                 self.current_mouse_capture = Some(MouseCapture::UI);
@@ -462,7 +487,18 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
+                    let tab_id = mux::Mux::get()
+                        .get_window(self.mux_window_id)
+                        .and_then(|window| window.get_tab_at_idx(tab_idx).map(|tab| tab.tab_id()));
+                    let double_click = self.last_mouse_click.as_ref().map(|click| click.streak)
+                        == Some(2)
+                        && tab_id.is_some()
+                        && self.last_tab_press == tab_id;
+                    self.last_tab_press = tab_id;
                     self.activate_tab(tab_idx as isize).ok();
+                    if double_click {
+                        self.show_rename_tab();
+                    }
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Left);

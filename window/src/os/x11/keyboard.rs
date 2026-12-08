@@ -427,6 +427,13 @@ impl KeyboardWithFallback {
                 }
             }
         } else {
+            // A release may have no cooked mapping (dead/Compose/layout keys).
+            // Raw consumers still need it to release captured hardware state.
+            events.dispatch(WindowEvent::RawKeyEvent(raw_key_event.clone()));
+            if handled.is_handled() {
+                // Releasing a captured key must not cancel pending composition.
+                return None;
+            }
             xsym
         };
 
@@ -958,4 +965,154 @@ fn build_physkeycode_map(keymap: &xkb::Keymap) -> HashMap<xkb::Keycode, PhysKeyC
     }
 
     map
+}
+
+#[cfg(test)]
+mod raw_release_tests {
+    use super::*;
+    use std::rc::Rc;
+    use xcb::Xid;
+
+    fn keyboard() -> KeyboardWithFallback {
+        // A self-contained map avoids depending on installed layout rules.
+        let map = r#"xkb_keymap {
+            xkb_keycodes { minimum = 8; maximum = 255;
+                <AC11> = 48; <AD03> = 26; <AC01> = 38;
+            };
+            xkb_types { type "ONE_LEVEL" {
+                modifiers = None; map[None] = Level1;
+            }; };
+            xkb_compatibility {};
+            xkb_symbols {
+                key <AC11> { type="ONE_LEVEL", [ dead_acute ] };
+                key <AD03> { type="ONE_LEVEL", [ e ] };
+                key <AC01> { type="ONE_LEVEL", [ a ] };
+            };
+        };"#;
+        let make = || {
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let keymap = xkb::Keymap::new_from_string(
+                &context,
+                map.to_owned(),
+                xkb::KEYMAP_FORMAT_TEXT_V1,
+                xkb::KEYMAP_COMPILE_NO_FLAGS,
+            )
+            .unwrap();
+            let state = xkb::State::new(&keymap);
+            let table = xkb::compose::Table::new_from_buffer(
+                &context,
+                "<dead_acute> <e> : \"é\" eacute\n",
+                "C.UTF-8",
+                xkb::compose::FORMAT_TEXT_V1,
+                xkb::compose::COMPILE_NO_FLAGS,
+            )
+            .unwrap();
+            let compose_state = xkb::compose::State::new(&table, xkb::compose::STATE_NO_FLAGS);
+            let phys_code_map = build_physkeycode_map(&keymap);
+            Keyboard {
+                context,
+                keymap: RefCell::new(keymap),
+                device_id: -1,
+                state: RefCell::new(state),
+                compose_state: RefCell::new(Compose {
+                    state: compose_state,
+                    composition: String::new(),
+                    label: "test",
+                }),
+                phys_code_map: RefCell::new(phys_code_map),
+                mods_leds: RefCell::new(Default::default()),
+                last_xcb_state: RefCell::new(Default::default()),
+                label: "test",
+            }
+        };
+        KeyboardWithFallback {
+            selected: make(),
+            fallback: make(),
+        }
+    }
+
+    fn observer(handle_releases: bool) -> (WindowEventSender, Rc<RefCell<Vec<WindowEvent>>>) {
+        let seen = Rc::new(RefCell::new(vec![]));
+        let captured = seen.clone();
+        let mut events = WindowEventSender::new(move |event, _| {
+            if let WindowEvent::RawKeyEvent(key) = &event {
+                if handle_releases && !key.key_is_down {
+                    key.set_handled();
+                }
+            }
+            captured.borrow_mut().push(event);
+        });
+        // Dispatch needs an identity; this test never performs a window operation.
+        events.assign_window(crate::Window::X11(
+            crate::os::x11::window::XWindow::from_id(xcb::x::Window::none()),
+        ));
+        (events, seen)
+    }
+
+    #[test]
+    fn raw_release_for_a_dead_key_preserves_pending_composition() {
+        for handle_releases in [false, true].iter().copied() {
+            let keyboard = keyboard();
+            let (mut events, seen) = observer(handle_releases);
+            let dead = xkb::Keycode::new(48);
+            let sym = keyboard.selected.state.borrow().key_get_one_sym(dead);
+            assert!(keysym_to_keycode(sym.into()).is_none());
+            keyboard.process_key_event_impl(dead, Modifiers::NONE, true, &mut events, false);
+            keyboard.process_key_event_impl(dead, Modifiers::NONE, false, &mut events, false);
+            let raw = seen
+                .borrow()
+                .iter()
+                .filter_map(|event| match event {
+                    WindowEvent::RawKeyEvent(key) => Some((key.raw_code, key.key_is_down)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(raw, vec![(48, true), (48, false)]);
+            keyboard.process_key_event_impl(
+                xkb::Keycode::new(26),
+                Modifiers::NONE,
+                true,
+                &mut events,
+                false,
+            );
+            assert!(seen.borrow().iter().any(|event| {
+                matches!(event, WindowEvent::KeyEvent(key) if key.key == KeyCode::composed("é"))
+            }));
+        }
+    }
+
+    #[test]
+    fn raw_release_handled_by_a_consumer_does_not_emit_a_cooked_release() {
+        let keyboard = keyboard();
+        let (mut events, seen) = observer(true);
+        keyboard.process_key_event_impl(
+            xkb::Keycode::new(38),
+            Modifiers::NONE,
+            false,
+            &mut events,
+            false,
+        );
+        assert_eq!(seen.borrow().len(), 1);
+        assert!(matches!(
+            &seen.borrow()[0],
+            WindowEvent::RawKeyEvent(key) if !key.key_is_down && key.handled.is_handled()
+        ));
+    }
+
+    #[test]
+    fn raw_release_unhandled_by_a_consumer_retains_one_cooked_release() {
+        let keyboard = keyboard();
+        let (mut events, seen) = observer(false);
+        keyboard.process_key_event_impl(
+            xkb::Keycode::new(38),
+            Modifiers::NONE,
+            false,
+            &mut events,
+            false,
+        );
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(&seen[0], WindowEvent::RawKeyEvent(key) if !key.key_is_down));
+        assert!(matches!(&seen[1], WindowEvent::KeyEvent(key) if !key.key_is_down));
+    }
 }
