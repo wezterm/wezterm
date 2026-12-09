@@ -259,6 +259,11 @@ pub struct Config {
     #[dynamic(default)]
     pub enable_kitty_keyboard: bool,
 
+    /// When true, `CSI 2 J` pushes the visible screen into the scrollback
+    /// rather than discarding it.
+    #[dynamic(default)]
+    pub erase_display_to_scrollback: bool,
+
     /// Whether the terminal should respond to requests to read the
     /// title string.
     /// Disabled by default for security concerns with shells that might

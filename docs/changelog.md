@@ -21,6 +21,10 @@ usually the best available version.
 
 As features stabilize some brief notes about them will accumulate here.
 
+#### New
+* New [erase_display_to_scrollback](config/lua/config/erase_display_to_scrollback.md) option
+  to preserve the visible screen in the scrollback when `CSI 2 J` is received (eg: `clear -x`). #8105
+
 #### Changed
 * Mouse scrolling is now unified to 3 lines per wheel tick by default for ~all platforms.
   Previously, a traditional (non-precise) wheel scrolled 1 line per tick on macOS.
