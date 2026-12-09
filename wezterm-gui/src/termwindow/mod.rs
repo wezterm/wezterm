@@ -1687,53 +1687,227 @@ impl TermWindow {
         }
 
         let pane_id = pane.pane_id();
-        let (range, baseline_seqno, has_text) = {
-            let selection = self.selection(pane_id);
-            match selection.range {
-                Some(range) => (range, selection.seqno, selection.text.is_some()),
-                None => return,
-            }
-        };
-
-        // First frame for this selection: sample the text it covers, to compare
-        // later redraws against.
-        if !has_text {
-            let text = self.selection_text(pane);
-            let mut selection = self.selection(pane_id);
-            selection.text = Some(text);
-            selection.seqno = pane.get_current_seqno();
-            return;
-        }
-
-        let dims = pane.get_dimensions();
-        let viewport = self.get_viewport(pane_id).unwrap_or(dims.physical_top);
-        let visible_range = viewport..viewport + dims.viewport_rows as StableRowIndex;
-        let dirty = pane.get_changed_since(visible_range, baseline_seqno);
-        // Rows outside the selection can be rewritten freely, and extracting the
-        // selected text on every frame would be wasteful, so stop here unless a
-        // selected row was touched.
-        if dirty.is_empty() || !range.rows().any(|row| dirty.contains(row)) {
-            return;
-        }
-
-        // A selected row was rewritten, which says nothing about whether the
-        // selected cells changed. Compare the text, and when it is unchanged
-        // move the baseline forward so that the comparison is not redone on
-        // every frame while unrelated cells on those rows keep churning.
-        //
-        // Keeping the selection when the cells are rewritten identically is
-        // intended, and by design also covers switching between two tmux windows
-        // that look the same: a switch emits no full erase and no alt-screen
-        // toggle, so nothing distinguishes it from an in-place repaint.
-        let text = self.selection_text(pane);
-        let seqno = pane.get_current_seqno();
+        let viewport = self
+            .get_viewport(pane_id)
+            .unwrap_or_else(|| pane.get_dimensions().physical_top);
+        let left_mouse_held = self.current_mouse_buttons.contains(&MousePress::Left);
         let mut selection = self.selection(pane_id);
-        if selection.text.as_deref() == Some(text.as_str()) {
-            selection.seqno = seqno;
-        } else {
-            selection.clear();
-            selection.seqno = seqno;
+        evaluate_dirty_selection(&**pane, &mut selection, viewport, left_mouse_held);
+    }
+}
+
+pub(crate) fn evaluate_dirty_selection(
+    pane: &dyn Pane,
+    selection: &mut crate::selection::Selection,
+    viewport: StableRowIndex,
+    left_mouse_held: bool,
+) {
+    // Defer invalidation while the left mouse button is still held so dragging
+    // across a redrawing TUI does not wipe the in-progress selection mid-gesture.
+    if left_mouse_held {
+        return;
+    }
+
+    let dims = pane.get_dimensions();
+    let visible_range = viewport..viewport + dims.viewport_rows as StableRowIndex;
+    let dirty = pane.get_changed_since(visible_range, selection.seqno);
+    if dirty.is_empty() {
+        return;
+    }
+
+    let clear_selection = if let Some(selection_range) = selection.range.as_ref() {
+        selection_range.rows().any(|row| dirty.contains(row))
+    } else {
+        false
+    };
+
+    if clear_selection {
+        selection.clear();
+        selection.seqno = pane.get_current_seqno();
+    }
+}
+
+#[cfg(test)]
+mod dirty_selection_tests {
+    use super::*;
+    use crate::selection::{Selection, SelectionCoordinate, SelectionRange};
+    use mux::domain::DomainId;
+    use mux::pane::{CachePolicy, ForEachPaneLogicalLine, LogicalLine, PaneId, WithPaneLines};
+    use mux::renderable::{RenderableDimensions, StableCursorPosition};
+    use parking_lot::MappedMutexGuard;
+    use rangeset::RangeSet;
+    use std::ops::Range;
+    use termwiz::surface::SequenceNo;
+    use url::Url;
+    use wezterm_term::color::ColorPalette;
+    use wezterm_term::{KeyCode, KeyModifiers, Line, MouseEvent, TerminalSize};
+
+    struct DirtyTestPane {
+        seqno: SequenceNo,
+        dirty: RangeSet<StableRowIndex>,
+        viewport_rows: usize,
+    }
+
+    impl Pane for DirtyTestPane {
+        fn pane_id(&self) -> PaneId {
+            1
         }
+        fn get_cursor_position(&self) -> StableCursorPosition {
+            unimplemented!()
+        }
+        fn get_current_seqno(&self) -> SequenceNo {
+            self.seqno
+        }
+        fn get_changed_since(
+            &self,
+            lines: Range<StableRowIndex>,
+            seqno: SequenceNo,
+        ) -> RangeSet<StableRowIndex> {
+            if seqno >= self.seqno {
+                return RangeSet::new();
+            }
+            let mut res = RangeSet::new();
+            for r in lines {
+                if self.dirty.contains(r) {
+                    res.add(r);
+                }
+            }
+            res
+        }
+        fn with_lines_mut(&self, _: Range<StableRowIndex>, _: &mut dyn WithPaneLines) {}
+        fn for_each_logical_line_in_stable_range_mut(
+            &self,
+            _: Range<StableRowIndex>,
+            _: &mut dyn ForEachPaneLogicalLine,
+        ) {
+        }
+        fn get_logical_lines(&self, _: Range<StableRowIndex>) -> Vec<LogicalLine> {
+            vec![]
+        }
+        fn get_lines(&self, lines: Range<StableRowIndex>) -> (StableRowIndex, Vec<Line>) {
+            (lines.start, vec![])
+        }
+        fn get_dimensions(&self) -> RenderableDimensions {
+            RenderableDimensions {
+                cols: 80,
+                viewport_rows: self.viewport_rows,
+                scrollback_rows: self.viewport_rows,
+                physical_top: 0,
+                scrollback_top: 0,
+                dpi: 96,
+                pixel_width: 800,
+                pixel_height: 600,
+                reverse_video: false,
+            }
+        }
+        fn get_title(&self) -> String {
+            String::new()
+        }
+        fn send_paste(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reader(&self) -> anyhow::Result<Option<Box<dyn std::io::Read + Send>>> {
+            Ok(None)
+        }
+        fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
+            unimplemented!()
+        }
+        fn resize(&self, _: TerminalSize) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn mouse_event(&self, _: MouseEvent) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn is_dead(&self) -> bool {
+            false
+        }
+        fn palette(&self) -> ColorPalette {
+            ColorPalette::default()
+        }
+        fn domain_id(&self) -> DomainId {
+            0
+        }
+        fn is_mouse_grabbed(&self) -> bool {
+            false
+        }
+        fn is_alt_screen_active(&self) -> bool {
+            false
+        }
+        fn get_current_working_dir(&self, _: CachePolicy) -> Option<Url> {
+            None
+        }
+        fn key_down(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn key_up(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn make_selection_on_row(row: StableRowIndex, seqno: SequenceNo) -> Selection {
+        let mut sel = Selection::default();
+        sel.origin = Some(SelectionCoordinate::x_y(2, row));
+        sel.range = Some(SelectionRange {
+            start: SelectionCoordinate::x_y(2, row),
+            end: SelectionCoordinate::x_y(8, row),
+        });
+        sel.seqno = seqno;
+        sel
+    }
+
+    #[test]
+    fn dirty_selected_row_clears_selection_after_mouse_up() {
+        let mut dirty = RangeSet::new();
+        dirty.add(3);
+        let pane = DirtyTestPane {
+            seqno: 5,
+            dirty,
+            viewport_rows: 24,
+        };
+        let mut sel = make_selection_on_row(3, 4);
+
+        evaluate_dirty_selection(&pane, &mut sel, 0, false);
+        assert!(sel.is_empty());
+        assert_eq!(sel.seqno, 5);
+    }
+
+    #[test]
+    fn dirty_unrelated_row_keeps_selection() {
+        let mut dirty = RangeSet::new();
+        dirty.add(10);
+        let pane = DirtyTestPane {
+            seqno: 5,
+            dirty,
+            viewport_rows: 24,
+        };
+        let mut sel = make_selection_on_row(3, 4);
+
+        evaluate_dirty_selection(&pane, &mut sel, 0, false);
+        assert!(!sel.is_empty());
+    }
+
+    #[test]
+    fn dirty_selected_row_while_left_mouse_held_defers_invalidation() {
+        let mut dirty = RangeSet::new();
+        dirty.add(3);
+        let pane = DirtyTestPane {
+            seqno: 5,
+            dirty,
+            viewport_rows: 24,
+        };
+        let mut sel = make_selection_on_row(3, 4);
+
+        evaluate_dirty_selection(&pane, &mut sel, 0, true);
+        assert!(
+            !sel.is_empty(),
+            "selection must survive mid-drag while left button is held"
+        );
+
+        evaluate_dirty_selection(&pane, &mut sel, 0, false);
+        assert!(
+            sel.is_empty(),
+            "selection must clear after mouse release on dirty row"
+        );
     }
 }
 

@@ -361,7 +361,8 @@ impl CopyRenderable {
             // advance of the delegate (see get_lines/with_lines_mut), so
             // clearing unconditionally would wipe a selection the user made by
             // hand in Copy Mode as soon as the underlying pane redraws.
-            if had_active_match {
+            let should_clear_selection_on_empty_search = had_active_match;
+            if should_clear_selection_on_empty_search {
                 self.clear_selection();
             }
         }
@@ -517,7 +518,7 @@ impl CopyRenderable {
             .notify(TermWindowNotif::Apply(Box::new(move |term_window| {
                 let mut selection = term_window.selection(pane_id);
                 selection.origin = Some(start);
-                selection.set_range(Some(range));
+                selection.range = Some(range);
                 selection.rectangular = mode == SelectionMode::Block;
                 window.invalidate();
             })));
@@ -571,7 +572,13 @@ impl CopyRenderable {
             })));
     }
 
-    fn close(&self) {
+    fn close(&mut self) {
+        let has_manual_selection = self.start.is_some();
+        let has_active_match = self.result_pos.is_some();
+        let should_clear_selection_on_close = has_manual_selection || has_active_match;
+        if should_clear_selection_on_close {
+            self.clear_selection_mode();
+        }
         TermWindow::schedule_cancel_overlay_for_pane(self.window.clone(), self.delegate.pane_id());
     }
 
@@ -1621,6 +1628,27 @@ impl std::io::Write for SearchOverlayPatternWriter {
     }
 }
 
+#[cfg(test)]
+mod copy_mode_selection_tests {
+    use super::*;
+
+    #[test]
+    fn y_key_copies_clears_selection_and_closes() {
+        let table = copy_key_table();
+        let entry = table
+            .get(&(WKeyCode::Char("y".chars().next().unwrap()), Modifiers::NONE))
+            .expect("y binding must exist in copy_key_table");
+        assert_eq!(
+            entry.action,
+            KeyAssignment::Multiple(vec![
+                KeyAssignment::CopyTo(ClipboardCopyDestination::ClipboardAndPrimarySelection),
+                KeyAssignment::ClearSelection,
+                scroll_to_bottom_and_close(),
+            ])
+        );
+    }
+}
+
 fn is_whitespace_word(word: &str) -> bool {
     if let Some(c) = word.chars().next() {
         c.is_whitespace()
@@ -1968,6 +1996,7 @@ pub fn copy_key_table() -> KeyTable {
             Modifiers::NONE,
             KeyAssignment::Multiple(vec![
                 KeyAssignment::CopyTo(ClipboardCopyDestination::ClipboardAndPrimarySelection),
+                KeyAssignment::ClearSelection,
                 scroll_to_bottom_and_close(),
             ]),
         ),
