@@ -17,11 +17,11 @@ A touchpad has no ticks: it reports a continuous stream that wezterm accumulates
 | Wheel tick → lines | [mouse_scroll_factor](lua/config/mouse_scroll_factor.md) | base `3` × `1.0` | lines scrolled |
 | → alternate-screen arrows | [mouse_scroll_alternate_buffer_emulation](lua/config/mouse_scroll_alternate_buffer_emulation.md) | match primary for both axes | arrow-key presses |
 
-`mouse_scroll_factor` scales the number of lines one wheel tick covers.
+`mouse_scroll_factor` scales the number of lines a scroll event covers.
 The base is `3` (on Windows, the base is taken from the OS setting).
 
 The alternate screen has no scrollback, so wezterm turns the scroll amount into
-arrow-key presses instead. For example, with a single wheel tick scrolls 3 lines
+arrow-key presses instead. For example, a single wheel tick scrolls 3 lines
 on the primary screen or sends 3 arrow-key presses on the alternate screen.
 
 `mouse_scroll_alternate_buffer_emulation` overrides how many presses are sent;
