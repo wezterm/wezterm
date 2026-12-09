@@ -14,6 +14,7 @@ mod configuration;
 pub mod connection;
 pub mod os;
 pub mod screen;
+mod scroll;
 mod spawn;
 
 pub use cursor_icon::CursorIcon;

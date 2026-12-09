@@ -2537,10 +2537,12 @@ impl TermWindow {
     fn scroll_by_current_event_wheel_delta(&mut self, pane: &Arc<dyn Pane>) -> anyhow::Result<()> {
         if let Some(event) = &self.current_mouse_event {
             let amount = match event.kind {
-                MouseEventKind::VertWheel(amount) => -amount,
+                // Lines are positive-up, but the viewport index that
+                // scroll_by_line uses is positive-down, so negate.
+                MouseEventKind::VertScrollLines(amount) => -(amount as isize),
                 _ => return Ok(()),
             };
-            self.scroll_by_line(amount.into(), pane)?;
+            self.scroll_by_line(amount, pane)?;
         }
         Ok(())
     }
