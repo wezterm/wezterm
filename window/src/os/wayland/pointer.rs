@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use config::ConfigHandle;
 use smithay_client_toolkit::compositor::SurfaceData;
 use smithay_client_toolkit::reexports::csd_frame::{DecorationsFrame, FrameClick};
 use smithay_client_toolkit::seat::pointer::{
@@ -11,8 +12,9 @@ use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_pointer::{ButtonState, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Connection, Proxy, QueueHandle};
-use wezterm_input_types::MousePress;
+use wezterm_input_types::{MousePress, DEFAULT_SCROLL_LINES_PER_TICK};
 
+use crate::scroll::ScrollAccumulator;
 use crate::wayland::SurfaceUserData;
 
 use super::drag_and_drop::DragAndDropSession;
@@ -95,17 +97,21 @@ pub struct PendingMouse {
     window_id: usize,
     surface_coords: Option<(f64, f64)>,
     button: Vec<(MousePress, ButtonState)>,
-    scroll: Option<(f64, f64)>,
+    /// Scroll accumulated since the last dispatch.
+    scroll: ScrollAccumulator,
+    /// This window's configuration, used to scale scroll deltas.
+    pub(super) config: ConfigHandle,
     in_window: bool,
 }
 
 impl PendingMouse {
-    pub(super) fn create(window_id: usize) -> Arc<Mutex<Self>> {
+    pub(super) fn create(window_id: usize, config: ConfigHandle) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             window_id,
             button: vec![],
-            scroll: None,
+            scroll: ScrollAccumulator::default(),
             surface_coords: None,
+            config,
             in_window: false,
         }))
     }
@@ -125,6 +131,7 @@ impl PendingMouse {
             PointerEventKind::Motion { .. } => {
                 let changed = self.surface_coords.is_none();
                 self.surface_coords.replace(evt.position);
+                self.scroll.reset();
                 changed
             }
             PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
@@ -155,11 +162,36 @@ impl PendingMouse {
                 vertical,
                 ..
             } => {
-                let changed = self.scroll.is_none();
-                let (x, y) = self.scroll.take().unwrap_or((0., 0.));
-                self.scroll
-                    .replace((x + horizontal.absolute, y + vertical.absolute));
-                changed
+                // Normalize the scroll input into terminal lines here, before the value is stored.
+                //
+                // - `discrete`, when present, counts effective scrolling ticks.
+                // - `absolute` is in surface-local units, but how many per tick isn't defined by
+                //   the protocol (compositors vary: Mutter ~10, KWin ~15; Qt assumes 10).
+                //   => We fall back to 10 units like Qt.
+                const ABSOLUTE_SURFACE_UNITS_PER_TICK: f64 = 10.0;
+                let lines_per_tick = self
+                    .config
+                    .mouse_scroll_lines_per_tick(DEFAULT_SCROLL_LINES_PER_TICK as f64);
+                let scroll_delta = |discrete: i32, absolute: f64| -> f64 {
+                    let ticks = if discrete != 0 {
+                        discrete as f64
+                    } else {
+                        absolute / ABSOLUTE_SURFACE_UNITS_PER_TICK
+                    };
+                    ticks * lines_per_tick
+                };
+
+                let lines_delta = scroll_delta(vertical.discrete, vertical.absolute);
+                let cols_delta = scroll_delta(horizontal.discrete, horizontal.absolute);
+
+                self.scroll.add_frac(lines_delta, cols_delta);
+                log::trace!(
+                    "wayland scroll: lines={} cols={} accum=({})",
+                    lines_delta,
+                    cols_delta,
+                    self.scroll
+                );
+                true
             }
         }
     }
@@ -177,7 +209,9 @@ impl PendingMouse {
         pending.lock().unwrap().surface_coords.take()
     }
 
-    pub(super) fn scroll(pending: &Arc<Mutex<Self>>) -> Option<(f64, f64)> {
+    /// Takes the whole scroll accumulated so far, retaining the fractional
+    /// part for the next call.
+    pub(super) fn take_scroll(pending: &Arc<Mutex<Self>>) -> (i16, i16) {
         pending.lock().unwrap().scroll.take()
     }
 

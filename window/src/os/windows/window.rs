@@ -1,6 +1,7 @@
 use super::*;
 use crate::connection::ConnectionOps;
 use crate::parameters::{self, Parameters};
+use crate::scroll::ScrollAccumulator;
 use crate::{
     Appearance, Clipboard, CursorIcon, DeadKeyStatus, Dimensions, Handled, KeyCode, KeyEvent,
     Modifiers, MouseButtons, MouseEvent, MouseEventKind, MousePress, Point, RawKeyEvent, Rect,
@@ -31,7 +32,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use wezterm_color_types::LinearRgba;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::KeyboardLedStatus;
+use wezterm_input_types::{KeyboardLedStatus, DEFAULT_SCROLL_LINES_PER_TICK};
 use winapi::shared::minwindef::*;
 use winapi::shared::ntdef::*;
 use winapi::shared::windef::*;
@@ -109,9 +110,8 @@ pub(crate) struct WindowInner {
     hwnd: HWindow,
     events: WindowEventSender,
     gl_state: Option<Rc<glium::backend::Context>>,
-    /// Fraction of mouse scroll
-    hscroll_remainder: i16,
-    vscroll_remainder: i16,
+    /// Scroll accumulated between wheel events, in lines.
+    scroll: ScrollAccumulator,
 
     last_size: Option<Dimensions>,
     in_size_move: bool,
@@ -534,8 +534,7 @@ impl Window {
             appearance,
             events,
             gl_state: None,
-            vscroll_remainder: 0,
-            hscroll_remainder: 0,
+            scroll: ScrollAccumulator::default(),
             keyboard_info: KeyboardLayoutInfo::new(),
             last_size: None,
             in_size_move: false,
@@ -1917,8 +1916,10 @@ unsafe fn mouse_leave(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) 
 }
 
 lazy_static! {
-    static ref WHEEL_SCROLL_LINES: i16 = read_scroll_speed("WheelScrollLines").unwrap_or(3);
-    static ref WHEEL_SCROLL_CHARS: i16 = read_scroll_speed("WheelScrollChars").unwrap_or(3);
+    static ref WHEEL_SCROLL_LINES: i16 =
+        read_scroll_speed("WheelScrollLines").unwrap_or(DEFAULT_SCROLL_LINES_PER_TICK);
+    static ref WHEEL_SCROLL_CHARS: i16 =
+        read_scroll_speed("WheelScrollChars").unwrap_or(DEFAULT_SCROLL_LINES_PER_TICK);
 }
 
 fn read_scroll_speed(name: &str) -> io::Result<i16> {
@@ -1937,54 +1938,52 @@ unsafe fn mouse_wheel(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
     let screen_coords = ScreenPoint::new(coords.x, coords.y);
     let coords = screen_to_client(hwnd, screen_coords);
     let delta = GET_WHEEL_DELTA_WPARAM(wparam);
-    let scaled_delta = if msg == WM_MOUSEWHEEL {
-        delta * (*WHEEL_SCROLL_LINES)
+    // The base defaults to the OS registry setting on Windows.
+    // High-resolution wheels report fractions, accumulated below.
+    let registry_base = if msg == WM_MOUSEWHEEL {
+        (*WHEEL_SCROLL_LINES).max(1)
     } else {
-        delta * (*WHEEL_SCROLL_CHARS)
+        (*WHEEL_SCROLL_CHARS).max(1)
+    } as f64;
+    let lines_per_tick = {
+        let inner = inner.borrow();
+        inner.config.mouse_scroll_lines_per_tick(registry_base)
     };
-    let mut position = scaled_delta / WHEEL_DELTA;
-    let remainder = scaled_delta % WHEEL_DELTA;
+    // Number of wheel ticks; a high-resolution wheel can report a fraction.
+    let ticks = delta as f64 / WHEEL_DELTA as f64;
     let event = MouseEvent {
         kind: if msg == WM_MOUSEHWHEEL {
             let mut inner = inner.borrow_mut();
-            if inner.hscroll_remainder.signum() != remainder.signum() {
-                // Reset remainder when changing scroll direction
-                inner.hscroll_remainder = 0;
-            }
-            inner.hscroll_remainder += remainder;
-            position += inner.hscroll_remainder / WHEEL_DELTA;
-            inner.hscroll_remainder %= WHEEL_DELTA;
+            let cols = ticks * lines_per_tick;
+            inner.scroll.add_frac(0.0, cols);
+            let (_, position) = inner.scroll.take();
             log::trace!(
-                "mouse_hwheel delta={} scaled={} remainder={} pos={}",
+                "mouse_hwheel delta={} cols={} pos={} accum=({})",
                 delta,
-                scaled_delta,
-                inner.hscroll_remainder,
-                position
+                cols,
+                position,
+                inner.scroll
             );
             if position == 0 {
                 return Some(0);
             }
-            MouseEventKind::HorzWheel(position)
+            MouseEventKind::HorzScrollCols(position)
         } else {
             let mut inner = inner.borrow_mut();
-            if inner.vscroll_remainder.signum() != remainder.signum() {
-                // Reset remainder when changing scroll direction
-                inner.vscroll_remainder = 0;
-            }
-            inner.vscroll_remainder += remainder;
-            position += inner.vscroll_remainder / WHEEL_DELTA;
-            inner.vscroll_remainder %= WHEEL_DELTA;
+            let lines = ticks * lines_per_tick;
+            inner.scroll.add_frac(lines, 0.0);
+            let (position, _) = inner.scroll.take();
             log::trace!(
-                "mouse_wheel delta={} scaled={} remainder={} pos={}",
+                "mouse_wheel delta={} lines={} pos={} accum=({})",
                 delta,
-                scaled_delta,
-                inner.vscroll_remainder,
-                position
+                lines,
+                position,
+                inner.scroll
             );
             if position == 0 {
                 return Some(0);
             }
-            MouseEventKind::VertWheel(position)
+            MouseEventKind::VertScrollLines(position)
         },
         coords,
         screen_coords,
@@ -2508,7 +2507,7 @@ unsafe fn translate_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARA
 
 fn should_translate_ime_key(msg: UINT, wparam: WPARAM) -> bool {
     // Windows can report F10 as a system key even without Alt.
-    wparam == VK_PROCESSKEY as WPARAM && matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+    wparam == VK_PROCESSKEY as WPARAM && matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN)
 }
 
 unsafe fn key(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -3043,6 +3042,13 @@ mod ime_keyboard_tests {
             WM_KEYDOWN,
             VK_PROCESSKEY as WPARAM
         ));
+    }
+
+    #[test]
+    fn ime_processed_key_up_is_still_translated() {
+        // Text services use the release to track keys they consumed.
+        assert!(should_translate_ime_key(WM_KEYUP, VK_PROCESSKEY as WPARAM));
+        assert!(!should_translate_ime_key(WM_KEYUP, VK_F7 as WPARAM));
     }
 
     #[test]

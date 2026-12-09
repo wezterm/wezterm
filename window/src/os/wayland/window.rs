@@ -292,7 +292,7 @@ impl WaylandWindow {
             .set_window_geometry(x, y, surface_width, surface_height);
         window.commit();
 
-        let pending_mouse = PendingMouse::create(window_id);
+        let pending_mouse = PendingMouse::create(window_id, config.clone());
 
         {
             let surface_to_pending = &mut conn.wayland_state.borrow_mut().surface_to_pending;
@@ -312,8 +312,6 @@ impl WaylandWindow {
             window_state: WindowState::default(),
             last_mouse_coords: Point::new(0, 0),
             mouse_buttons: MouseButtons::NONE,
-            hscroll_remainder: 0.0,
-            vscroll_remainder: 0.0,
 
             modifiers: Modifiers::NONE,
             leds: KeyboardLedStatus::empty(),
@@ -591,8 +589,6 @@ pub struct WaylandWindowInner {
     window_state: WindowState,
     last_mouse_coords: Point,
     mouse_buttons: MouseButtons,
-    hscroll_remainder: f64,
-    vscroll_remainder: f64,
     modifiers: Modifiers,
     leds: KeyboardLedStatus,
     pub(super) key_repeat: Option<(u32, Arc<Mutex<KeyRepeatState>>)>,
@@ -707,10 +703,6 @@ impl WaylandWindowInner {
         Ok(gl_state)
     }
 
-    fn get_dpi_factor(&self) -> f64 {
-        self.dimensions.dpi_factor()
-    }
-
     fn surface_to_pixels(&self, surface: i32) -> i32 {
         self.dimensions.surface_to_pixels(surface)
     }
@@ -776,49 +768,34 @@ impl WaylandWindowInner {
             self.events.dispatch(WindowEvent::MouseEvent(event));
         }
 
-        if let Some((value_x, value_y)) = PendingMouse::scroll(&pending_mouse) {
-            let factor = self.get_dpi_factor() as f64;
+        let (lines_delta, cols_delta) = PendingMouse::take_scroll(&pending_mouse);
 
-            if value_x.signum() != self.hscroll_remainder.signum() {
-                // reset accumulator when changing scroll direction
-                self.hscroll_remainder = 0.0;
-            }
-            let scaled_x = (value_x * factor) + self.hscroll_remainder;
-            let discrete_x = scaled_x.trunc();
-            self.hscroll_remainder = scaled_x - discrete_x;
-            if discrete_x != 0. {
-                let event = MouseEvent {
-                    kind: MouseEventKind::HorzWheel(-discrete_x as i16),
-                    coords: self.last_mouse_coords,
-                    screen_coords: ScreenPoint::new(
-                        self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                        self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                    ),
-                    mouse_buttons: self.mouse_buttons,
-                    modifiers: self.modifiers,
-                };
-                self.events.dispatch(WindowEvent::MouseEvent(event));
-            }
+        if cols_delta != 0 {
+            let event = MouseEvent {
+                kind: MouseEventKind::HorzScrollCols(-cols_delta),
+                coords: self.last_mouse_coords,
+                screen_coords: ScreenPoint::new(
+                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                ),
+                mouse_buttons: self.mouse_buttons,
+                modifiers: self.modifiers,
+            };
+            self.events.dispatch(WindowEvent::MouseEvent(event));
+        }
 
-            if value_y.signum() != self.vscroll_remainder.signum() {
-                self.vscroll_remainder = 0.0;
-            }
-            let scaled_y = (value_y * factor) + self.vscroll_remainder;
-            let discrete_y = scaled_y.trunc();
-            self.vscroll_remainder = scaled_y - discrete_y;
-            if discrete_y != 0. {
-                let event = MouseEvent {
-                    kind: MouseEventKind::VertWheel(-discrete_y as i16),
-                    coords: self.last_mouse_coords,
-                    screen_coords: ScreenPoint::new(
-                        self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                        self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                    ),
-                    mouse_buttons: self.mouse_buttons,
-                    modifiers: self.modifiers,
-                };
-                self.events.dispatch(WindowEvent::MouseEvent(event));
-            }
+        if lines_delta != 0 {
+            let event = MouseEvent {
+                kind: MouseEventKind::VertScrollLines(-lines_delta),
+                coords: self.last_mouse_coords,
+                screen_coords: ScreenPoint::new(
+                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                ),
+                mouse_buttons: self.mouse_buttons,
+                modifiers: self.modifiers,
+            };
+            self.events.dispatch(WindowEvent::MouseEvent(event));
         }
 
         if !PendingMouse::in_window(&pending_mouse) {
@@ -1285,6 +1262,7 @@ impl WaylandWindowInner {
     }
 
     fn config_did_change(&mut self, config: ConfigHandle) {
+        self.pending_mouse.lock().unwrap().config = config.clone();
         self.config = config;
         self.update_window_background_blur();
     }
