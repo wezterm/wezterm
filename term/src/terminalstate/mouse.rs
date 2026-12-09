@@ -120,17 +120,21 @@ impl TerminalState {
             self.encode_x10_or_utf8(event, button)?;
         } else if self.screen.is_alt_screen_active() {
             // Send cursor keys instead (equivalent to xterm's alternateScroll mode)
-            for _ in 0..self.config.alternate_buffer_wheel_scroll_speed() {
-                self.key_down(
-                    match event.button {
-                        MouseButton::WheelDown(_) => KeyCode::DownArrow,
-                        MouseButton::WheelUp(_) => KeyCode::UpArrow,
-                        MouseButton::WheelLeft(_) => KeyCode::LeftArrow,
-                        MouseButton::WheelRight(_) => KeyCode::RightArrow,
-                        _ => bail!("unexpected mouse event"),
-                    },
-                    KeyModifiers::default(),
-                )?;
+            let (count, key) = match event.button {
+                MouseButton::WheelDown(n) => (n, KeyCode::DownArrow),
+                MouseButton::WheelUp(n) => (n, KeyCode::UpArrow),
+                MouseButton::WheelLeft(n) => (n, KeyCode::LeftArrow),
+                MouseButton::WheelRight(n) => (n, KeyCode::RightArrow),
+                _ => bail!("unexpected mouse event"),
+            };
+            // If given, the configured key count overrides the wheel tick's line count.
+            let key_count = self
+                .config
+                .alternate_buffer_scroll_emulated_keys()
+                .map(usize::from)
+                .unwrap_or(count);
+            for _ in 0..key_count {
+                self.key_down(key, KeyModifiers::default())?;
             }
         }
         Ok(())

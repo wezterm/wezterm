@@ -164,8 +164,10 @@ pub trait TerminalConfiguration: Downcast + std::fmt::Debug + Send + Sync {
         NewlineCanon::default()
     }
 
-    fn alternate_buffer_wheel_scroll_speed(&self) -> u8 {
-        3
+    /// Overrides how many arrow-keys the alternate-screen emulation generates per wheel tick.
+    /// `None` repeats the tick's line count.
+    fn alternate_buffer_scroll_emulated_keys(&self) -> Option<u8> {
+        None
     }
 
     fn enq_answerback(&self) -> String {

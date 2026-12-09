@@ -1273,10 +1273,10 @@ pub enum MouseEventKind {
     HorzScrollCols(i16),
 }
 
-/// Default number of terminal lines that one wheel notch or tick moves the viewport.
+/// Default number of terminal lines that one wheel tick moves the viewport.
 ///
-/// Notch-based backends scale their notch count by this amount.
-pub const SCROLL_LINES_PER_NOTCH: i16 = 3;
+/// Tick-based backends use this as the base, scaled by `mouse_scroll_factor`.
+pub const DEFAULT_SCROLL_LINES_PER_TICK: i16 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseEvent {

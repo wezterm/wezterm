@@ -292,7 +292,7 @@ impl WaylandWindow {
             .set_window_geometry(x, y, surface_width, surface_height);
         window.commit();
 
-        let pending_mouse = PendingMouse::create(window_id);
+        let pending_mouse = PendingMouse::create(window_id, config.clone());
 
         {
             let surface_to_pending = &mut conn.wayland_state.borrow_mut().surface_to_pending;
@@ -772,7 +772,7 @@ impl WaylandWindowInner {
 
         if cols_delta != 0 {
             let event = MouseEvent {
-                kind: MouseEventKind::HorzScrollCols(-cols_delta as i16),
+                kind: MouseEventKind::HorzScrollCols(-cols_delta),
                 coords: self.last_mouse_coords,
                 screen_coords: ScreenPoint::new(
                     self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
@@ -786,7 +786,7 @@ impl WaylandWindowInner {
 
         if lines_delta != 0 {
             let event = MouseEvent {
-                kind: MouseEventKind::VertScrollLines(-lines_delta as i16),
+                kind: MouseEventKind::VertScrollLines(-lines_delta),
                 coords: self.last_mouse_coords,
                 screen_coords: ScreenPoint::new(
                     self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
@@ -1262,6 +1262,7 @@ impl WaylandWindowInner {
     }
 
     fn config_did_change(&mut self, config: ConfigHandle) {
+        self.pending_mouse.lock().unwrap().config = config.clone();
         self.config = config;
         self.update_window_background_blur();
     }

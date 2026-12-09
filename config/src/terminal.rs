@@ -66,8 +66,11 @@ impl wezterm_term::TerminalConfiguration for TermConfig {
         config.resolved_palette.clone().into()
     }
 
-    fn alternate_buffer_wheel_scroll_speed(&self) -> u8 {
-        self.configuration().alternate_buffer_wheel_scroll_speed
+    fn alternate_buffer_scroll_emulated_keys(&self) -> Option<u8> {
+        let config = self.configuration();
+        config
+            .mouse_scroll_alternate_buffer_emulated_keys
+            .or(config.alternate_buffer_wheel_scroll_speed)
     }
 
     fn enq_answerback(&self) -> String {

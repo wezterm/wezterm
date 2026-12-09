@@ -755,7 +755,10 @@ impl super::TermWindow {
         }
 
         let allow_action = if self.is_click_to_focus_window || !is_focused {
-            matches!(&event.kind, WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_))
+            matches!(
+                &event.kind,
+                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+            )
         } else {
             true
         };

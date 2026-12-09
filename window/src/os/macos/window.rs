@@ -7,6 +7,7 @@ use crate::clipboard::Clipboard as ClipboardContext;
 use crate::connection::ConnectionOps;
 use crate::os::macos::menu::{MenuItem, RepresentedItem};
 use crate::parameters::{Border, Parameters, TitleBar};
+use crate::scroll::ScrollAccumulator;
 use crate::{
     Clipboard, Connection, CursorIcon, DeadKeyStatus, Dimensions, Handled, KeyCode, KeyEvent,
     Modifiers, MouseButtons, MouseEvent, MouseEventKind, MousePress, Point, RawKeyEvent, Rect,
@@ -49,9 +50,10 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::time::Instant;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::{is_ascii_control, IntegratedTitleButtonStyle, KeyboardLedStatus};
+use wezterm_input_types::{
+    is_ascii_control, IntegratedTitleButtonStyle, KeyboardLedStatus, DEFAULT_SCROLL_LINES_PER_TICK,
+};
 
 #[allow(non_upper_case_globals)]
 const NSViewLayerContentsPlacementTopLeft: NSInteger = 11;
@@ -83,22 +85,6 @@ extern "C" {
         window_id: NSInteger,
         radius: i64,
     ) -> i32;
-}
-
-fn round_away_from_zerof(value: f64) -> f64 {
-    if value > 0. {
-        value.max(1.).round()
-    } else {
-        value.min(-1.).round()
-    }
-}
-
-fn round_away_from_zero(value: f64) -> i16 {
-    if value > 0. {
-        value.max(1.).round() as i16
-    } else {
-        value.min(-1.).round() as i16
-    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -508,9 +494,7 @@ impl Window {
                 gl_context_pair: None,
                 text_cursor_position: Rect::new(Point::new(0, 0), Size::new(0, 0)),
                 tracking_rect_tag: 0,
-                hscroll_remainder: 0.,
-                vscroll_remainder: 0.,
-                last_wheel: Instant::now(),
+                scroll: ScrollAccumulator::default(),
                 key_is_down: None,
                 dead_pending: None,
                 fullscreen: None,
@@ -1616,9 +1600,7 @@ struct Inner {
     gl_context_pair: Option<GlContextPair>,
     text_cursor_position: Rect,
     tracking_rect_tag: NSInteger,
-    hscroll_remainder: f64,
-    vscroll_remainder: f64,
-    last_wheel: Instant,
+    scroll: ScrollAccumulator,
     /// We use this to avoid double-emitting events when
     /// procesing key-up events.
     key_is_down: Option<bool>,
@@ -2447,72 +2429,60 @@ impl WindowView {
     }
 
     extern "C" fn scroll_wheel(this: &mut Object, _sel: Sel, nsevent: id) {
-        let has_precise_deltas = from_yes_no(unsafe { nsevent.hasPreciseScrollingDeltas() });
-        let scale = if has_precise_deltas {
-            // Devices with precise deltas report number of pixels scrolled.
-            // At this layer we don't know how many pixels comprise a cell
-            // in the terminal widget, and our abstraction doesn't allow being
-            // told what that amount should be, so we come up with a hard
-            // coded factor based on the likely default font size and dpi
-            // to make the scroll speed feel a bit better.
-            15.0
-        } else {
-            // Whereas imprecise deltas report the number of lines scrolled.
-            1.0
-        };
-        // Divide by `scale` so the value is in terminal lines.
-        let mut vert_delta = unsafe { nsevent.scrollingDeltaY() } / scale;
-        let mut horz_delta = unsafe { nsevent.scrollingDeltaX() } / scale;
-
-        if let Some(myself) = Self::get_this(this) {
+        let (vert_whole, horz_whole) = if let Some(myself) = Self::get_this(this) {
+            let has_precise_deltas = from_yes_no(unsafe { nsevent.hasPreciseScrollingDeltas() });
+            let raw_vert_delta = unsafe { nsevent.scrollingDeltaY() };
+            let raw_horz_delta = unsafe { nsevent.scrollingDeltaX() };
             let mut inner = myself.inner.borrow_mut();
 
-            let elapsed = inner.last_wheel.elapsed();
+            let scale = if has_precise_deltas {
+                // Devices with precise deltas report number of pixels scrolled.
+                // At this layer we don't know how many pixels comprise a cell
+                // in the terminal widget, and our abstraction doesn't allow being
+                // told what that amount should be, so we come up with a hard
+                // coded factor based on the likely default font size and dpi
+                // to make the scroll speed feel a bit better.
+                // `mouse_scroll_factor` scales it further.
+                15.0 / inner.config.mouse_scroll_factor as f64
+            } else {
+                // Imprecise deltas report whole lines, one per tick; divide by
+                // the configured lines per tick so a tick expands to that many.
+                let lines_per_tick = inner
+                    .config
+                    .mouse_scroll_lines_per_tick(DEFAULT_SCROLL_LINES_PER_TICK as f64);
+                1.0 / lines_per_tick
+            };
+            // Divide by `scale` so the value is in terminal lines.
+            let vert_delta = raw_vert_delta / scale;
+            let horz_delta = raw_horz_delta / scale;
 
-            // If it's been a while since the last wheel movement,
-            // we want to clear out any accumulated fractional amount
-            // and round this event up to 1 line so that we get an
-            // immediate scroll on the first move.
-            let stale = std::time::Duration::from_millis(250);
-            if elapsed >= stale {
-                if vert_delta != 0.0 && vert_delta.abs() < 1.0 {
-                    vert_delta = round_away_from_zerof(vert_delta);
-                }
-                if horz_delta != 0.0 && horz_delta.abs() < 1.0 {
-                    horz_delta = round_away_from_zerof(horz_delta);
-                }
-                inner.vscroll_remainder = 0.;
-                inner.hscroll_remainder = 0.;
-            }
+            inner.scroll.add_frac(vert_delta, horz_delta);
+            let (vert_whole, horz_whole) = inner.scroll.take();
 
-            inner.last_wheel = Instant::now();
+            log::trace!(
+                "scroll_wheel: precise={} scale={} vert={} horz={} accum=({})",
+                has_precise_deltas,
+                scale,
+                vert_delta,
+                horz_delta,
+                inner.scroll
+            );
 
-            // Reset remainder when changing scroll direction
-            if vert_delta.signum() != inner.vscroll_remainder.signum() {
-                inner.vscroll_remainder = 0.;
-            }
-            if horz_delta.signum() != inner.hscroll_remainder.signum() {
-                inner.hscroll_remainder = 0.;
-            }
+            (vert_whole, horz_whole)
+        } else {
+            // No window state to accumulate into, so there is nothing to scroll.
+            (0, 0)
+        };
 
-            vert_delta += inner.vscroll_remainder;
-            horz_delta += inner.hscroll_remainder;
-
-            inner.vscroll_remainder = vert_delta.fract();
-            inner.hscroll_remainder = horz_delta.fract();
-
-            vert_delta = vert_delta.trunc();
-            horz_delta = horz_delta.trunc();
-        }
-
-        if vert_delta.abs() < 1.0 && horz_delta.abs() < 1.0 {
+        if vert_whole == 0 && horz_whole == 0 {
+            // Not a full line/col scrolled yet, nothing else to do here
             return;
         }
 
-        let kind = if vert_delta.abs() > horz_delta.abs() {
-            MouseEventKind::VertScrollLines(round_away_from_zero(vert_delta))
+        let kind = if vert_whole.unsigned_abs() > horz_whole.unsigned_abs() {
+            MouseEventKind::VertScrollLines(vert_whole)
         } else {
-            MouseEventKind::HorzScrollCols(round_away_from_zero(horz_delta))
+            MouseEventKind::HorzScrollCols(horz_whole)
         };
         Self::mouse_common(this, nsevent, kind);
     }

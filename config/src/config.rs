@@ -787,8 +787,20 @@ pub struct Config {
     #[dynamic(default)]
     pub use_resize_increments: bool,
 
-    #[dynamic(default = "default_alternate_buffer_wheel_scroll_speed")]
-    pub alternate_buffer_wheel_scroll_speed: u8,
+    #[dynamic(
+        default = "default_one_point_oh",
+        validate = "validate_mouse_scroll_factor"
+    )]
+    pub mouse_scroll_factor: f32,
+
+    #[dynamic(default)]
+    pub mouse_scroll_alternate_buffer_emulated_keys: Option<u8>,
+
+    #[dynamic(
+        default,
+        deprecated = "this option has been replaced with `mouse_scroll_alternate_buffer_emulated_keys`, and will be removed in a future release"
+    )]
+    pub alternate_buffer_wheel_scroll_speed: Option<u8>,
 
     #[dynamic(default = "default_status_update_interval")]
     pub status_update_interval: u64,
@@ -936,6 +948,14 @@ impl Default for Config {
 impl Config {
     pub fn load() -> LoadedConfig {
         Self::load_with_overrides(&wezterm_dynamic::Value::default())
+    }
+
+    /// Lines to scroll per mouse wheel tick.
+    ///
+    /// `default_base` is scaled by the configured `mouse_scroll_factor`.
+    /// The caller supplies `default_base` so that the platform default may come from the OS.
+    pub fn mouse_scroll_lines_per_tick(&self, default_base: f64) -> f64 {
+        default_base * self.mouse_scroll_factor as f64
     }
 
     /// It is relatively expensive to parse all the ssh config files,
@@ -1716,6 +1736,16 @@ fn validate_scrollback_lines(value: &usize) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_mouse_scroll_factor(value: &f32) -> Result<(), String> {
+    if !(value.is_finite() && 0.0 < *value && *value <= 42.0) {
+        return Err(format!(
+            "Illegal value {value} for mouse_scroll_factor; \
+             it must be a finite number between 0.0 (excluded) and 42.0!"
+        ));
+    }
+    Ok(())
+}
+
 fn default_initial_rows() -> u16 {
     24
 }
@@ -1860,10 +1890,6 @@ fn default_stateless_process_list() -> Vec<String> {
 
 fn default_status_update_interval() -> u64 {
     1_000
-}
-
-fn default_alternate_buffer_wheel_scroll_speed() -> u8 {
-    3
 }
 
 fn default_num_alphabet() -> String {

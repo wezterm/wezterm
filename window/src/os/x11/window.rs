@@ -2,6 +2,7 @@ use super::*;
 use crate::bitmaps::*;
 use crate::connection::ConnectionOps;
 use crate::os::{xkeysyms, Connection, Window};
+use crate::scroll::ScrollAccumulator;
 use crate::{
     Appearance, Clipboard, CursorIcon, DeadKeyStatus, Dimensions, MouseButtons, MouseEvent,
     MouseEventKind, MousePress, Point, Rect, RequestedWindowGeometry, ResizeIncrement,
@@ -26,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use url::Url;
 use wezterm_font::FontConfiguration;
 use wezterm_input_types::{
-    KeyCode, KeyEvent, KeyboardLedStatus, Modifiers, SCROLL_LINES_PER_NOTCH,
+    KeyCode, KeyEvent, KeyboardLedStatus, Modifiers, DEFAULT_SCROLL_LINES_PER_TICK,
 };
 use xcb::x::{Atom, PropMode};
 use xcb::{Event, Xid};
@@ -112,6 +113,7 @@ pub(crate) struct XWindowInner {
     dragging: bool,
     outstanding_configure_requests: usize,
     pending_finished_resizes: usize,
+    scroll: ScrollAccumulator,
 }
 
 /// <https://specifications.freedesktop.org/wm-spec/wm-spec-latest.html#idm46409506331616>
@@ -453,13 +455,23 @@ impl XWindowInner {
                     return Ok(());
                 }
 
-                // Shared default; ideally configurable, but the window layer
-                // can't reach config yet.
-                MouseEventKind::VertScrollLines(if b == 4 {
-                    SCROLL_LINES_PER_NOTCH
-                } else {
-                    -SCROLL_LINES_PER_NOTCH
-                })
+                let delta = self
+                    .config
+                    .mouse_scroll_lines_per_tick(DEFAULT_SCROLL_LINES_PER_TICK as f64);
+                let delta = if b == 4 { delta } else { -delta };
+                // NOTE: We only support vertical scrolling here.
+                self.scroll.add_frac(delta, 0.0);
+                let (lines, _) = self.scroll.take();
+                log::trace!(
+                    "x11 scroll: delta={} lines={} accum=({})",
+                    delta,
+                    lines,
+                    self.scroll
+                );
+                if lines == 0 {
+                    return Ok(());
+                }
+                MouseEventKind::VertScrollLines(lines)
             }
             _ => {
                 log::trace!("button {} is not implemented", detail);
@@ -1504,6 +1516,7 @@ impl XWindow {
                 dragging: false,
                 outstanding_configure_requests: 0,
                 pending_finished_resizes: 0,
+                scroll: ScrollAccumulator::default(),
             }))
         };
 
