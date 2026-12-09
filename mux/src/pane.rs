@@ -4,9 +4,11 @@ use crate::ExitBehavior;
 use async_trait::async_trait;
 use config::keyassignment::{KeyAssignment, ScrollbackEraseMode};
 use downcast_rs::{impl_downcast, Downcast};
+use fancy_regex::Regex;
 use parking_lot::MappedMutexGuard;
 use rangeset::RangeSet;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -547,6 +549,585 @@ pub fn impl_get_lines_via_with_lines<P: Pane + ?Sized>(
 
     pane.with_lines_mut(lines, &mut collector);
     (collector.first, collector.lines)
+}
+
+pub struct SearchMatcher {
+    pattern: CompiledPattern,
+    results: Vec<SearchResult>,
+    uniq_matches: HashMap<String, usize>,
+}
+
+enum CompiledPattern {
+    CaseSensitiveString(String),
+    CaseInSensitiveString(String),
+    Regex(Regex),
+}
+
+#[derive(Copy, Clone, Debug)]
+struct MatchCoord {
+    byte_idx: usize,
+    grapheme_idx: usize,
+    stable_row: StableRowIndex,
+}
+
+impl SearchMatcher {
+    pub fn new(pattern: Pattern) -> anyhow::Result<Self> {
+        let pattern = match pattern {
+            Pattern::CaseSensitiveString(s) => CompiledPattern::CaseSensitiveString(s),
+            Pattern::CaseInSensitiveString(s) => {
+                CompiledPattern::CaseInSensitiveString(s.to_lowercase())
+            }
+            Pattern::CaseSmartString(s) => {
+                if s.chars().any(|c| c.is_uppercase()) {
+                    CompiledPattern::CaseSensitiveString(s)
+                } else {
+                    CompiledPattern::CaseInSensitiveString(s.to_lowercase())
+                }
+            }
+            Pattern::Regex(r) => CompiledPattern::Regex(Regex::new(&r)?),
+        };
+        Ok(Self {
+            pattern,
+            results: vec![],
+            uniq_matches: HashMap::new(),
+        })
+    }
+
+    pub fn search_line(
+        &mut self,
+        stable_idx: StableRowIndex,
+        lines: &[&Line],
+        limit: Option<u32>,
+    ) -> bool {
+        if let Some(limit) = limit {
+            if self.results.len() == limit as usize {
+                return false;
+            }
+        }
+
+        if lines.is_empty() {
+            return true;
+        }
+
+        let haystack = if lines.len() == 1 {
+            lines[0].as_str()
+        } else {
+            let mut s = String::new();
+            for line in lines {
+                s.push_str(&line.as_str());
+            }
+            Cow::Owned(s)
+        };
+
+        if haystack.is_empty() {
+            return true;
+        }
+
+        let haystack = match &self.pattern {
+            CompiledPattern::CaseInSensitiveString(_) => Cow::Owned(haystack.to_lowercase()),
+            _ => haystack,
+        };
+        let mut coords = None;
+
+        match &self.pattern {
+            CompiledPattern::CaseInSensitiveString(s) | CompiledPattern::CaseSensitiveString(s) => {
+                for (idx, matched) in haystack.match_indices(s) {
+                    Self::record_match(
+                        &mut self.results,
+                        &mut self.uniq_matches,
+                        matched,
+                        idx,
+                        lines,
+                        stable_idx,
+                        &mut coords,
+                    );
+                }
+            }
+            CompiledPattern::Regex(re) => {
+                for capture_res in re.captures_iter(&haystack) {
+                    match capture_res {
+                        Ok(c) => {
+                            for idx in (0..c.len()).rev() {
+                                if let Some(m) = c.get(idx) {
+                                    Self::record_match(
+                                        &mut self.results,
+                                        &mut self.uniq_matches,
+                                        m.as_str(),
+                                        m.start(),
+                                        lines,
+                                        stable_idx,
+                                        &mut coords,
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            log::warn!("line {stable_idx} search error: {err}");
+                            log::warn!("stopping collecting matches on line {stable_idx}");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        true
+    }
+
+    pub fn into_results(self) -> Vec<SearchResult> {
+        self.results
+    }
+
+    fn record_match(
+        results: &mut Vec<SearchResult>,
+        uniq_matches: &mut HashMap<String, usize>,
+        text: &str,
+        byte_idx: usize,
+        lines: &[&Line],
+        stable_idx: StableRowIndex,
+        coords: &mut Option<Vec<MatchCoord>>,
+    ) {
+        if coords.is_none() {
+            coords.replace(Self::make_coords(lines, stable_idx));
+        }
+        let coords = coords.as_ref().unwrap();
+        if coords.is_empty() {
+            return;
+        }
+
+        let match_id = match uniq_matches.get(text).copied() {
+            Some(id) => id,
+            None => {
+                let id = uniq_matches.len();
+                uniq_matches.insert(text.to_owned(), id);
+                id
+            }
+        };
+        let (start_x, start_y) = Self::haystack_idx_to_coord(byte_idx, coords);
+        let (end_x, end_y) = Self::haystack_idx_to_coord(byte_idx + text.len(), coords);
+        results.push(SearchResult {
+            start_x,
+            start_y,
+            end_x,
+            end_y,
+            match_id,
+        });
+    }
+
+    fn make_coords(lines: &[&Line], stable_row: StableRowIndex) -> Vec<MatchCoord> {
+        let mut byte_idx = 0;
+        let mut coords = vec![];
+
+        for (row_idx, line) in lines.iter().enumerate() {
+            for cell in line.visible_cells() {
+                coords.push(MatchCoord {
+                    byte_idx,
+                    grapheme_idx: cell.cell_index(),
+                    stable_row: stable_row + row_idx as StableRowIndex,
+                });
+                byte_idx += cell.str().len();
+            }
+        }
+
+        coords
+    }
+
+    fn haystack_idx_to_coord(idx: usize, coords: &[MatchCoord]) -> (usize, StableRowIndex) {
+        let c = coords
+            .binary_search_by(|ele| ele.byte_idx.cmp(&idx))
+            .or_else(|i| -> Result<usize, usize> { Ok(i) })
+            .unwrap();
+        let coord = coords.get(c).copied().unwrap_or_else(|| {
+            let last = coords.last().unwrap();
+            MatchCoord {
+                grapheme_idx: last.grapheme_idx + 1,
+                ..*last
+            }
+        });
+        (coord.grapheme_idx, coord.stable_row)
+    }
+}
+
+/// Snapshot of a Pane captured when entering Copy Mode in Freeze mode (kitty-style).
+/// Screen lines, dimensions, cursor, semantic zones, and seqno remain frozen
+/// while the underlying pane continues updating in the background.
+pub struct FrozenPane {
+    inner: Arc<dyn Pane>,
+    dims: RenderableDimensions,
+    seqno: SequenceNo,
+    cursor: StableCursorPosition,
+    base_row: StableRowIndex,
+    lines: Vec<Line>,
+    semantic_zones: Vec<SemanticZone>,
+}
+
+impl FrozenPane {
+    pub fn from_pane(pane: &Arc<dyn Pane>) -> Self {
+        let dims = pane.get_dimensions();
+        let seqno = pane.get_current_seqno();
+        let cursor = pane.get_cursor_position();
+        let semantic_zones = pane.get_semantic_zones().unwrap_or_default();
+        let (base_row, lines) = if dims.scrollback_rows > 0 {
+            let end = dims.scrollback_top + dims.scrollback_rows as StableRowIndex;
+            pane.get_lines(dims.scrollback_top..end)
+        } else {
+            (dims.scrollback_top, vec![])
+        };
+
+        Self {
+            inner: Arc::clone(pane),
+            dims,
+            seqno,
+            cursor,
+            base_row,
+            lines,
+            semantic_zones,
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Pane for FrozenPane {
+    fn pane_id(&self) -> PaneId {
+        self.inner.pane_id()
+    }
+
+    fn get_cursor_position(&self) -> StableCursorPosition {
+        self.cursor
+    }
+
+    fn get_current_seqno(&self) -> SequenceNo {
+        self.seqno
+    }
+
+    fn get_metadata(&self) -> Value {
+        self.inner.get_metadata()
+    }
+
+    fn get_changed_since(
+        &self,
+        _lines: Range<StableRowIndex>,
+        _seqno: SequenceNo,
+    ) -> RangeSet<StableRowIndex> {
+        RangeSet::new()
+    }
+
+    fn get_lines(&self, lines: Range<StableRowIndex>) -> (StableRowIndex, Vec<Line>) {
+        let avail_end = self.base_row + self.lines.len() as StableRowIndex;
+        let start = lines.start.max(self.base_row).min(avail_end);
+        let end = lines.end.max(start).min(avail_end);
+        let start_idx = (start - self.base_row) as usize;
+        let end_idx = (end - self.base_row) as usize;
+        (start, self.lines[start_idx..end_idx].to_vec())
+    }
+
+    fn with_lines_mut(&self, lines: Range<StableRowIndex>, with_lines: &mut dyn WithPaneLines) {
+        let (first_row, mut sliced) = self.get_lines(lines);
+        let mut refs: Vec<&mut Line> = sliced.iter_mut().collect();
+        with_lines.with_lines_mut(first_row, &mut refs);
+    }
+
+    fn for_each_logical_line_in_stable_range_mut(
+        &self,
+        lines: Range<StableRowIndex>,
+        for_line: &mut dyn ForEachPaneLogicalLine,
+    ) {
+        impl_for_each_logical_line_via_get_logical_lines(self, lines, for_line)
+    }
+
+    fn get_logical_lines(&self, lines: Range<StableRowIndex>) -> Vec<LogicalLine> {
+        impl_get_logical_lines_via_get_lines(self, lines)
+    }
+
+    fn get_dimensions(&self) -> RenderableDimensions {
+        self.dims
+    }
+
+    fn get_title(&self) -> String {
+        self.inner.get_title()
+    }
+
+    fn send_paste(&self, text: &str) -> anyhow::Result<()> {
+        self.inner.send_paste(text)
+    }
+
+    fn reader(&self) -> anyhow::Result<Option<Box<dyn std::io::Read + Send>>> {
+        Ok(None)
+    }
+
+    fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
+        self.inner.writer()
+    }
+
+    fn resize(&self, size: TerminalSize) -> anyhow::Result<()> {
+        self.inner.resize(size)
+    }
+
+    fn key_down(&self, key: KeyCode, mods: KeyModifiers) -> anyhow::Result<()> {
+        self.inner.key_down(key, mods)
+    }
+
+    fn key_up(&self, key: KeyCode, mods: KeyModifiers) -> anyhow::Result<()> {
+        self.inner.key_up(key, mods)
+    }
+
+    fn mouse_event(&self, event: MouseEvent) -> anyhow::Result<()> {
+        self.inner.mouse_event(event)
+    }
+
+    fn perform_actions(&self, actions: Vec<termwiz::escape::Action>) {
+        self.inner.perform_actions(actions)
+    }
+
+    fn is_dead(&self) -> bool {
+        self.inner.is_dead()
+    }
+
+    fn palette(&self) -> ColorPalette {
+        self.inner.palette()
+    }
+
+    fn domain_id(&self) -> DomainId {
+        self.inner.domain_id()
+    }
+
+    fn erase_scrollback(&self, erase_mode: ScrollbackEraseMode) {
+        self.inner.erase_scrollback(erase_mode)
+    }
+
+    async fn search(
+        &self,
+        pattern: Pattern,
+        range: Range<StableRowIndex>,
+        limit: Option<u32>,
+    ) -> anyhow::Result<Vec<SearchResult>> {
+        let mut matcher = SearchMatcher::new(pattern)?;
+        for logical in self.get_logical_lines(range) {
+            let refs: Vec<&Line> = logical.physical_lines.iter().collect();
+            if !matcher.search_line(logical.first_row, &refs, limit) {
+                break;
+            }
+        }
+        Ok(matcher.into_results())
+    }
+
+    fn get_semantic_zones(&self) -> anyhow::Result<Vec<SemanticZone>> {
+        Ok(self.semantic_zones.clone())
+    }
+
+    fn is_mouse_grabbed(&self) -> bool {
+        false
+    }
+
+    fn is_alt_screen_active(&self) -> bool {
+        false
+    }
+
+    fn set_clipboard(&self, clipboard: &Arc<dyn Clipboard>) {
+        self.inner.set_clipboard(clipboard)
+    }
+
+    fn get_current_working_dir(&self, policy: CachePolicy) -> Option<Url> {
+        self.inner.get_current_working_dir(policy)
+    }
+}
+
+#[cfg(test)]
+mod frozen_pane_tests {
+    use super::*;
+    use parking_lot::Mutex;
+    use termwiz::surface::SEQ_ZERO;
+
+    struct MutableFakePane {
+        lines: Mutex<Vec<Line>>,
+        seqno: Mutex<SequenceNo>,
+        cursor: Mutex<StableCursorPosition>,
+    }
+
+    impl Pane for MutableFakePane {
+        fn pane_id(&self) -> PaneId {
+            42
+        }
+        fn get_cursor_position(&self) -> StableCursorPosition {
+            *self.cursor.lock()
+        }
+        fn get_current_seqno(&self) -> SequenceNo {
+            *self.seqno.lock()
+        }
+        fn get_changed_since(
+            &self,
+            lines: Range<StableRowIndex>,
+            seqno: SequenceNo,
+        ) -> RangeSet<StableRowIndex> {
+            let mut set = RangeSet::new();
+            if *self.seqno.lock() > seqno {
+                for r in lines {
+                    set.add(r);
+                }
+            }
+            set
+        }
+        fn with_lines_mut(
+            &self,
+            stable_range: Range<StableRowIndex>,
+            with_lines: &mut dyn WithPaneLines,
+        ) {
+            let mut line_refs = vec![];
+            let mut lines = self.lines.lock();
+            for line in lines
+                .iter_mut()
+                .skip(stable_range.start as usize)
+                .take((stable_range.end - stable_range.start) as usize)
+            {
+                line_refs.push(line);
+            }
+            with_lines.with_lines_mut(stable_range.start, &mut line_refs);
+        }
+        fn for_each_logical_line_in_stable_range_mut(
+            &self,
+            lines: Range<StableRowIndex>,
+            for_line: &mut dyn ForEachPaneLogicalLine,
+        ) {
+            impl_for_each_logical_line_via_get_logical_lines(self, lines, for_line)
+        }
+        fn get_logical_lines(&self, lines: Range<StableRowIndex>) -> Vec<LogicalLine> {
+            impl_get_logical_lines_via_get_lines(self, lines)
+        }
+        fn get_lines(&self, lines: Range<StableRowIndex>) -> (StableRowIndex, Vec<Line>) {
+            let first = lines.start;
+            let locked = self.lines.lock();
+            let vec = locked
+                .iter()
+                .skip(lines.start as usize)
+                .take((lines.end - lines.start) as usize)
+                .cloned()
+                .collect();
+            (first, vec)
+        }
+        fn get_dimensions(&self) -> RenderableDimensions {
+            let n = self.lines.lock().len();
+            RenderableDimensions {
+                cols: 80,
+                viewport_rows: n,
+                scrollback_rows: n,
+                physical_top: 0,
+                scrollback_top: 0,
+                dpi: 96,
+                pixel_width: 800,
+                pixel_height: 600,
+                reverse_video: false,
+            }
+        }
+        fn get_title(&self) -> String {
+            "live".to_string()
+        }
+        fn send_paste(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reader(&self) -> anyhow::Result<Option<Box<dyn std::io::Read + Send>>> {
+            Ok(None)
+        }
+        fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
+            unimplemented!()
+        }
+        fn resize(&self, _: TerminalSize) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn key_down(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn key_up(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn mouse_event(&self, _: MouseEvent) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn is_dead(&self) -> bool {
+            false
+        }
+        fn palette(&self) -> ColorPalette {
+            ColorPalette::default()
+        }
+        fn domain_id(&self) -> DomainId {
+            0
+        }
+        fn is_mouse_grabbed(&self) -> bool {
+            false
+        }
+        fn is_alt_screen_active(&self) -> bool {
+            false
+        }
+        fn get_current_working_dir(&self, _: CachePolicy) -> Option<Url> {
+            None
+        }
+    }
+
+    #[test]
+    fn frozen_pane_ignores_background_updates_and_searches_snapshot() {
+        let initial_lines = vec![
+            Line::from_text("hello stable world", &Default::default(), 1, None),
+            Line::from_text("frame: 00001", &Default::default(), 1, None),
+        ];
+        let live: Arc<dyn Pane> = Arc::new(MutableFakePane {
+            lines: Mutex::new(initial_lines),
+            seqno: Mutex::new(1),
+            cursor: Mutex::new(StableCursorPosition {
+                x: 5,
+                y: 0,
+                ..Default::default()
+            }),
+        });
+        let live_ref = live.downcast_ref::<MutableFakePane>().unwrap();
+        let frozen = FrozenPane::from_pane(&live);
+
+        // Mutate the underlying pane in the background (simulating TUI redraw + scroll)
+        *live_ref.seqno.lock() = 99;
+        *live_ref.cursor.lock() = StableCursorPosition {
+            x: 1,
+            y: 2,
+            ..Default::default()
+        };
+        *live_ref.lines.lock() = vec![
+            Line::from_text("OVERWRITTEN", &Default::default(), 99, None),
+            Line::from_text("frame: 00099", &Default::default(), 99, None),
+            Line::from_text("scrolled line", &Default::default(), 99, None),
+        ];
+
+        assert_eq!(frozen.pane_id(), 42);
+        assert_eq!(frozen.get_current_seqno(), 1);
+        assert!(frozen.get_changed_since(0..3, SEQ_ZERO).is_empty());
+        assert_eq!(frozen.get_dimensions().scrollback_rows, 2);
+        assert_eq!(frozen.get_cursor_position().x, 5);
+        assert_eq!(frozen.get_cursor_position().y, 0);
+
+        let (top, got_lines) = frozen.get_lines(0..2);
+        assert_eq!(top, 0);
+        assert_eq!(got_lines[0].as_str(), "hello stable world");
+        assert_eq!(got_lines[1].as_str(), "frame: 00001");
+
+        let logical = frozen.get_logical_lines(0..2);
+        assert_eq!(logical[0].logical.as_str(), "hello stable world");
+
+        let hits = smol::block_on(frozen.search(
+            Pattern::CaseSensitiveString("stable".to_string()),
+            0..2,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start_x, 6);
+        assert_eq!(hits[0].end_x, 12);
+        assert_eq!(hits[0].start_y, 0);
+
+        let live_hits = smol::block_on(frozen.search(
+            Pattern::CaseSensitiveString("OVERWRITTEN".to_string()),
+            0..2,
+            None,
+        ))
+        .unwrap();
+        assert!(live_hits.is_empty());
+    }
 }
 
 #[cfg(test)]

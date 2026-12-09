@@ -20,6 +20,8 @@ toggle selection mode (it is off by default), then move the cursor to the end
 of that region.  You can then use `Copy` (by default: `CTRL-SHIFT-C`) to copy
 that region to the clipboard.
 
+You can configure whether Copy Mode displays live updates (`"Live"`, the default) or takes a kitty-style frozen snapshot of the screen on entry (`"Freeze"`) using [copy_mode_behavior](config/lua/config/copy_mode_behavior.md).
+
 ### Key Assignments
 
 The default key assignments in copy mode are as follows:

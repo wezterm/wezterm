@@ -115,19 +115,24 @@ impl CopyOverlay {
         pane: &Arc<dyn Pane>,
         params: CopyModeParams,
     ) -> anyhow::Result<Arc<dyn Pane>> {
-        let mut cursor = pane.get_cursor_position();
+        let delegate: Arc<dyn Pane> = match config::configuration().copy_mode_behavior {
+            config::CopyModeBehavior::Live => Arc::clone(pane),
+            config::CopyModeBehavior::Freeze => Arc::new(mux::pane::FrozenPane::from_pane(pane)),
+        };
+
+        let mut cursor = delegate.get_cursor_position();
         cursor.shape = termwiz::surface::CursorShape::SteadyBlock;
         cursor.visibility = CursorVisibility::Visible;
 
         let (_domain, _window, tab_id) = mux::Mux::get()
-            .resolve_pane_id(pane.pane_id())
+            .resolve_pane_id(delegate.pane_id())
             .ok_or_else(|| anyhow::anyhow!("no tab contains the current pane"))?;
 
         let window = term_window
             .window
             .clone()
             .ok_or_else(|| anyhow::anyhow!("failed to clone window handle"))?;
-        let dims = pane.get_dimensions();
+        let dims = delegate.get_dimensions();
         let pattern = if params.pattern.is_empty() {
             SAVED_PATTERN
                 .lock()
@@ -142,9 +147,9 @@ impl CopyOverlay {
         let mut render = CopyRenderable {
             cursor,
             window,
-            delegate: Arc::clone(pane),
+            delegate: Arc::clone(&delegate),
             start: None,
-            viewport: term_window.get_viewport(pane.pane_id()),
+            viewport: term_window.get_viewport(delegate.pane_id()),
             results: vec![],
             by_line: HashMap::new(),
             dirty_results: RangeSet::default(),
@@ -174,7 +179,7 @@ impl CopyOverlay {
         };
 
         Ok(Arc::new(CopyOverlay {
-            delegate: Arc::clone(pane),
+            delegate,
             render: shared_render,
             writer: Mutex::new(writer),
         }))
