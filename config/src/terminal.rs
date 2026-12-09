@@ -4,7 +4,7 @@ use crate::{configuration, ConfigHandle, NewlineCanon};
 use std::sync::Mutex;
 use termwiz::cell::UnicodeVersion;
 use wezterm_term::color::ColorPalette;
-use wezterm_term::config::BidiMode;
+use wezterm_term::config::{BidiMode, ScrollEmulation, ScrollEmulationAxisMode};
 
 #[derive(Debug)]
 pub struct TermConfig {
@@ -66,11 +66,16 @@ impl wezterm_term::TerminalConfiguration for TermConfig {
         config.resolved_palette.clone().into()
     }
 
-    fn alternate_buffer_scroll_emulated_keys(&self) -> Option<u8> {
+    fn alternate_buffer_scroll_emulation(&self) -> ScrollEmulation {
         let config = self.configuration();
-        config
-            .mouse_scroll_alternate_buffer_emulated_keys
-            .or(config.alternate_buffer_wheel_scroll_speed)
+        // note: While the old option is set, it completely overrides the new config.
+        if let Some(old) = config.alternate_buffer_wheel_scroll_speed {
+            return ScrollEmulation {
+                vertical: ScrollEmulationAxisMode::Count(old),
+                horizontal: ScrollEmulationAxisMode::Count(old),
+            };
+        }
+        config.mouse_scroll_alternate_buffer_emulation
     }
 
     fn enq_answerback(&self) -> String {

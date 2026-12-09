@@ -46,6 +46,7 @@ use wezterm_input_types::{
     IntegratedTitleButton, IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle, Modifiers,
     UIKeyCapRendering, WindowDecorations,
 };
+use wezterm_term::config::ScrollEmulation;
 use wezterm_term::TerminalSize;
 
 #[derive(Debug, Clone, FromDynamic, ToDynamic, ConfigMeta)]
@@ -794,11 +795,11 @@ pub struct Config {
     pub mouse_scroll_factor: f32,
 
     #[dynamic(default)]
-    pub mouse_scroll_alternate_buffer_emulated_keys: Option<u8>,
+    pub mouse_scroll_alternate_buffer_emulation: ScrollEmulation,
 
     #[dynamic(
         default,
-        deprecated = "this option has been replaced with `mouse_scroll_alternate_buffer_emulated_keys`, and will be removed in a future release"
+        deprecated = "this option has been replaced with `mouse_scroll_alternate_buffer_emulation`, and will be removed in a future release"
     )]
     pub alternate_buffer_wheel_scroll_speed: Option<u8>,
 

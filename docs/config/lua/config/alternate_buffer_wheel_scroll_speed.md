@@ -7,8 +7,8 @@ tags:
 {{since('nightly')}}
 
 *Deprecated; this option has been replaced by
-[mouse_scroll_alternate_buffer_emulated_keys](mouse_scroll_alternate_buffer_emulated_keys.md).
-While it is set and that option is not, its value is still honored.*
+[mouse_scroll_alternate_buffer_emulation](mouse_scroll_alternate_buffer_emulation.md).
+While it is set, its value completely overrides the new option.*
 
 {{since('20210203-095643-70a364eb')}}
 

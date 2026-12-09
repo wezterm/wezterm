@@ -29,9 +29,9 @@ As features stabilize some brief notes about them will accumulate here.
 * Alt-screen arrow emulation now defaults to the normal scrolled lines, so we can now scroll
   line-by-line on alt-screen with a touchpad!
 * [alternate_buffer_wheel_scroll_speed](config/lua/config/alternate_buffer_wheel_scroll_speed.md)
-  is deprecated and renamed to
-  [mouse_scroll_alternate_buffer_emulated_keys](config/lua/config/mouse_scroll_alternate_buffer_emulated_keys.md).
-  Its value is still honored while set. It now defaults to nil to use the same usual scrolling.
+  is deprecated and reworked (more flexible) with new option
+  [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
+  While it is set, its value completely overrides the new option.
   Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for details.
 * fonts: Default dim/bold text now looks more contrasting, see #8049 for examples.
   Thanks to @bfoersterling (testing) & @hphng for his first OSS contribution! #8097
@@ -89,7 +89,7 @@ As features stabilize some brief notes about them will accumulate here.
 
 #### New
 * Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
-  and [mouse_scroll_alternate_buffer_emulated_keys](config/lua/config/mouse_scroll_alternate_buffer_emulated_keys.md).
+  and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
   Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
