@@ -60,6 +60,7 @@ pub struct XConnection {
     pub atom_delete: Atom,
     pub atom_utf8_string: Atom,
     pub atom_xsel_data: Atom,
+    pub(crate) atom_incr: Atom,
     pub atom_targets: Atom,
     pub atom_clipboard: Atom,
     pub atom_texturilist: Atom,
@@ -649,14 +650,24 @@ impl XConnection {
                 let mut inner = window.lock().unwrap();
                 inner.dispatch_event(event)?;
             }
-        } else if let xcb::Event::X(xcb::x::Event::SelectionNotify(notify)) = event {
+        } else if matches!(
+            event,
+            xcb::Event::X(xcb::x::Event::SelectionNotify(_) | xcb::x::Event::PropertyNotify(_))
+        ) {
+            // Dispatch can drop the request and unregister this XID.
             let route = self.selection_requestors.borrow().get(&window_id).copied();
             if let Some((parent_id, clipboard)) = route {
                 if let Some(window) = self.window_by_id(parent_id) {
-                    window
-                        .lock()
-                        .unwrap()
-                        .clipboard_selection_notify(clipboard, notify);
+                    let mut inner = window.lock().unwrap();
+                    match event {
+                        xcb::Event::X(xcb::x::Event::SelectionNotify(notify)) => {
+                            inner.clipboard_selection_notify(clipboard, notify);
+                        }
+                        xcb::Event::X(xcb::x::Event::PropertyNotify(notify)) => {
+                            inner.clipboard_property_notify(clipboard, notify);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -688,6 +699,7 @@ impl XConnection {
         let atom_delete = Self::intern_atom(&conn, "WM_DELETE_WINDOW")?;
         let atom_utf8_string = Self::intern_atom(&conn, "UTF8_STRING")?;
         let atom_xsel_data = Self::intern_atom(&conn, "XSEL_DATA")?;
+        let atom_incr = Self::intern_atom(&conn, "INCR")?;
         let atom_targets = Self::intern_atom(&conn, "TARGETS")?;
         let atom_clipboard = Self::intern_atom(&conn, "CLIPBOARD")?;
         let atom_texturilist = Self::intern_atom(&conn, "text/uri-list")?;
@@ -866,6 +878,7 @@ impl XConnection {
             kbd_ev,
             atom_utf8_string,
             atom_xsel_data,
+            atom_incr,
             atom_targets,
             windows: RefCell::new(HashMap::new()),
             child_to_parent_id: RefCell::new(HashMap::new()),
