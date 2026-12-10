@@ -1738,7 +1738,21 @@ impl Keyboard {
             None => std::ptr::null(),
         };
 
-        let modifier_key_state: u32 = (params.modifier_flags.bits() >> 16) as u32 & 0xFF;
+        // UCKeyTranslate expects the high byte of Carbon EventModifiers,
+        // not the high word of NSEventModifierFlags.
+        let flags = params.modifier_flags;
+        let mut modifier_key_state = 0u32;
+        for (appkit, carbon) in [
+            (NSEventModifierFlags::NSCommandKeyMask, 1 << 0),
+            (NSEventModifierFlags::NSShiftKeyMask, 1 << 1),
+            (NSEventModifierFlags::NSAlphaShiftKeyMask, 1 << 2),
+            (NSEventModifierFlags::NSAlternateKeyMask, 1 << 3),
+            (NSEventModifierFlags::NSControlKeyMask, 1 << 4),
+        ] {
+            if flags.contains(appkit) {
+                modifier_key_state |= carbon;
+            }
+        }
 
         let kbd_type = unsafe { LMGetKbdType() } as _;
         #[allow(non_upper_case_globals)]
