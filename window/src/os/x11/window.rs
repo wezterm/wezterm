@@ -36,8 +36,8 @@ use xcb::{Event, Xid};
 struct CopyAndPaste {
     clipboard_owned: Option<String>,
     primary_selection_owned: Option<String>,
-    clipboard_request: Option<Promise<String>>,
-    selection_request: Option<Promise<String>>,
+    clipboard_request: Option<SelectionRequest>,
+    selection_request: Option<SelectionRequest>,
     time: u32,
 }
 
@@ -56,10 +56,99 @@ impl CopyAndPaste {
         }
     }
 
-    fn request_mut(&mut self, clipboard: Clipboard) -> &mut Option<Promise<String>> {
+    fn request_mut(&mut self, clipboard: Clipboard) -> &mut Option<SelectionRequest> {
         match clipboard {
             Clipboard::PrimarySelection => &mut self.selection_request,
             Clipboard::Clipboard => &mut self.clipboard_request,
+        }
+    }
+
+    fn cancel_reads(&mut self) {
+        self.clipboard_request = None;
+        self.selection_request = None;
+    }
+}
+
+// Also resolves the future if the queued callback never reaches its window.
+struct ClipboardPromise(Option<Promise<String>>);
+
+impl Drop for ClipboardPromise {
+    fn drop(&mut self) {
+        if let Some(mut promise) = self.0.take() {
+            promise.err(anyhow!("clipboard request was cancelled"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dropped_clipboard_callback_resolves_its_future() {
+    let mut promise = Promise::new();
+    let future = promise.get_future().unwrap();
+    // The guard is moved into the callback even before a requestor exists.
+    drop(ClipboardPromise(Some(promise)));
+    let result = futures_lite::future::block_on(futures_lite::future::poll_once(future));
+    assert!(matches!(result, Some(Err(_))));
+}
+
+/// Give each read a distinct XID so late replies cannot satisfy a later read.
+struct SelectionRequest {
+    conn: Weak<XConnection>,
+    requestor: xcb::x::Window,
+    promise: ClipboardPromise,
+    target: Atom,
+}
+
+impl SelectionRequest {
+    fn convert(&self, conn: &XConnection, selection: Atom, time: u32) -> anyhow::Result<()> {
+        conn.send_request_no_reply(&xcb::x::ConvertSelection {
+            requestor: self.requestor,
+            selection,
+            target: self.target,
+            property: conn.atom_xsel_data,
+            time,
+        })
+    }
+
+    fn read_text_property(&self, conn: &XConnection) -> anyhow::Result<String> {
+        let property = conn.send_and_wait_request(&xcb::x::GetProperty {
+            delete: true,
+            window: self.requestor,
+            property: conn.atom_xsel_data,
+            r#type: xcb::x::ATOM_ANY,
+            long_offset: 0,
+            long_length: u32::MAX,
+        })?;
+        anyhow::ensure!(property.bytes_after() == 0, "incomplete clipboard property");
+        anyhow::ensure!(property.format() == 8, "invalid clipboard text format");
+        let bytes = property.value::<u8>();
+        match property.r#type() {
+            target if target == conn.atom_utf8_string => {
+                Ok(String::from_utf8_lossy(bytes).into_owned())
+            }
+            xcb::x::ATOM_STRING => Ok(bytes.iter().map(|&byte| char::from(byte)).collect()),
+            _ => Err(anyhow!("unsupported clipboard text type")),
+        }
+    }
+
+    fn finish(mut self, result: anyhow::Result<String>) {
+        let promise = self.promise.0.take();
+        drop(self);
+        if let Some(mut promise) = promise {
+            promise.result(result);
+        }
+    }
+}
+
+impl Drop for SelectionRequest {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.upgrade() {
+            conn.selection_requestors
+                .borrow_mut()
+                .remove(&self.requestor);
+            conn.send_request_no_reply_log(&xcb::x::DestroyWindow {
+                window: self.requestor,
+            });
         }
     }
 }
@@ -803,6 +892,7 @@ impl XWindowInner {
                 }
             }
             Event::X(xcb::x::Event::DestroyNotify(_)) => {
+                self.copy_and_paste.cancel_reads();
                 self.events.dispatch(WindowEvent::Destroyed);
                 conn.windows.borrow_mut().remove(&self.window_id);
                 conn.child_to_parent_id.borrow_mut().remove(&self.child_id);
@@ -981,7 +1071,6 @@ impl XWindowInner {
         log::debug!("SEL: window_id={window_id:?} {:?}", request);
         if let Some(clipboard) = self.selection_atom_to_clipboard(request.selection()) {
             self.copy_and_paste.clipboard_mut(clipboard).take();
-            self.copy_and_paste.request_mut(clipboard).take();
             self.update_selection_owner(clipboard)?;
         }
 
@@ -1068,6 +1157,50 @@ impl XWindowInner {
         Ok(())
     }
 
+    pub(crate) fn clipboard_selection_notify(
+        &mut self,
+        clipboard: Clipboard,
+        selection: &xcb::x::SelectionNotifyEvent,
+    ) {
+        let conn = self.conn();
+        if self.selection_atom_to_clipboard(selection.selection()) != Some(clipboard) {
+            return;
+        }
+        let time = self.copy_and_paste.time;
+        let Some(request) = self.copy_and_paste.request_mut(clipboard).as_mut() else {
+            return;
+        };
+        if request.requestor != selection.requestor() || request.target != selection.target() {
+            return;
+        }
+
+        let result = if selection.property() == xcb::x::ATOM_NONE {
+            if request.target == conn.atom_utf8_string {
+                request.target = xcb::x::ATOM_STRING;
+                match request.convert(&conn, selection.selection(), time) {
+                    Ok(()) => return,
+                    Err(err) => Err(err),
+                }
+            } else {
+                Ok(String::new())
+            }
+        } else if selection.property() == conn.atom_xsel_data {
+            request.read_text_property(&conn)
+        } else {
+            Err(anyhow!("unexpected clipboard property"))
+        };
+        self.finish_clipboard_request(clipboard, result);
+    }
+
+    fn finish_clipboard_request(&mut self, clipboard: Clipboard, result: anyhow::Result<String>) {
+        if let Some(request) = self.copy_and_paste.request_mut(clipboard).take() {
+            if let Err(err) = &result {
+                log::error!("Error reading clipboard selection: {err:#}");
+            }
+            request.finish(result);
+        }
+    }
+
     fn selection_notify(&mut self, selection: &xcb::x::SelectionNotifyEvent) -> anyhow::Result<()> {
         let conn = self.conn();
         let window_id = self.window_id;
@@ -1079,78 +1212,7 @@ impl XWindowInner {
             selection.selection={selection_name} selection.target={target_name}"
         );
 
-        if let Some(clipboard) = self.selection_atom_to_clipboard(selection.selection()) {
-            if selection.property() == xcb::x::ATOM_NONE {
-                if selection.target() == conn.atom_utf8_string {
-                    log::trace!(
-                        "SEL: window_id={window_id:?} -> UTF-8 selection data \
-                         available, requesting STRING instead"
-                    );
-                    conn.send_request_no_reply_log(&xcb::x::ConvertSelection {
-                        requestor: window_id,
-                        selection: selection.selection(),
-                        target: xcb::x::ATOM_STRING,
-                        property: conn.atom_xsel_data,
-                        time: self.copy_and_paste.time,
-                    });
-                    return Ok(());
-                }
-
-                if let Some(mut promise) = self.copy_and_paste.request_mut(clipboard).take() {
-                    log::trace!(
-                        "SEL: window_id={window_id:?} -> no compatible selection data \
-                         available, fulfil promise with empty string"
-                    );
-                    promise.ok("".to_owned());
-                    return Ok(());
-                }
-                log::trace!(
-                    "SEL: window_id={window_id:?} -> no compatible selection data \
-                     available, and no promise. weird!"
-                );
-
-                return Ok(());
-            }
-
-            match conn.send_and_wait_request(&xcb::x::GetProperty {
-                delete: false,
-                window: selection.requestor(),
-                property: selection.property(),
-                r#type: selection.target(),
-                long_offset: 0,
-                long_length: u32::MAX,
-            }) {
-                Ok(prop) => {
-                    if let Some(mut promise) = self.copy_and_paste.request_mut(clipboard).take() {
-                        fn latin1_to_string(s: &[u8]) -> String {
-                            s.iter().map(|&c| c as char).collect()
-                        }
-
-                        let data = if selection.target() == xcb::x::ATOM_STRING {
-                            latin1_to_string(prop.value())
-                        } else {
-                            // selection.target() is probably == conn.atom_utf8_string,
-                            // because we only ever ask for either STRING or UTF8_STRING.
-                            // If it isn't, we'll just try to convert it anyway.
-                            String::from_utf8_lossy(prop.value()).to_string()
-                        };
-
-                        promise.ok(data);
-                    }
-
-                    conn.send_request_no_reply(&xcb::x::DeleteProperty {
-                        window: self.window_id,
-                        property: conn.atom_xsel_data,
-                    })?;
-                }
-                Err(err) => {
-                    log::error!("clipboard: err while getting clipboard property: {:?}", err);
-                    if let Some(mut promise) = self.copy_and_paste.request_mut(clipboard).take() {
-                        promise.ok("".to_owned());
-                    }
-                }
-            }
-        } else if selection.selection() == conn.atom_xdndselection
+        if selection.selection() == conn.atom_xdndselection
             && selection.property() == conn.atom_xsel_data
         {
             if let Some(srcwin) = self.drag_and_drop.src_window {
@@ -1604,6 +1666,7 @@ impl XWindow {
 
 impl XWindowInner {
     fn close(&mut self) {
+        self.copy_and_paste.cancel_reads();
         let conn = self.conn();
         conn.flush()
             .context("flush pending requests prior to issuing DestroyWindow")
@@ -2135,35 +2198,60 @@ impl WindowOps for XWindow {
         log::trace!("SEL: window_id={window_id:?} Window::get_clipboard {clipboard:?} called");
         let mut promise = Promise::new();
         let future = promise.get_future().unwrap();
-        let mut promise = Some(promise);
+        let mut promise = ClipboardPromise(Some(promise));
 
         XConnection::with_window_inner(window_id, move |inner| {
             // In theory, we could simply consult inner.copy_and_paste to see
             // if we think we own the clipboard, but there are some situations
             // where the selection owner moves between two wezterm windows
             // where we don't receive a SELECTION_NOTIFY in time to correctly
-            // invalidate that state, so we always ask the X server to for
+            // invalidate that state, so we always ask the X server for
             // the selection, even if it is a little slower.
             // <https://github.com/wezterm/wezterm/issues/2110>
-            let promise = promise.take().unwrap();
-            log::debug!(
-                "SEL: window_id={window_id:?} Window::get_clipboard: \
-                        {clipboard:?}, prepare promise, time={}",
-                inner.copy_and_paste.time
-            );
-            inner.copy_and_paste.request_mut(clipboard).replace(promise);
             let conn = inner.conn();
-            // Find the owner and ask them to send us the buffer
-            conn.send_request_no_reply_log(&xcb::x::ConvertSelection {
-                requestor: inner.window_id,
-                selection: match clipboard {
+            *inner.copy_and_paste.request_mut(clipboard) = None;
+            let requestor = conn.generate_id();
+            if let Err(err) = conn.send_request_no_reply(&xcb::x::CreateWindow {
+                depth: 0,
+                wid: requestor,
+                parent: conn.root,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+                border_width: 0,
+                class: xcb::x::WindowClass::InputOnly,
+                visual: 0,
+                value_list: &[],
+            }) {
+                log::error!("Error creating clipboard requestor: {err:#}");
+                if let Some(mut pending) = promise.0.take() {
+                    pending.err(err);
+                }
+                return Ok(());
+            }
+
+            conn.selection_requestors
+                .borrow_mut()
+                .insert(requestor, (window_id, clipboard));
+            let request = SelectionRequest {
+                conn: Rc::downgrade(&conn),
+                requestor,
+                promise,
+                target: conn.atom_utf8_string,
+            };
+            let result = request.convert(
+                &conn,
+                match clipboard {
                     Clipboard::Clipboard => conn.atom_clipboard,
                     Clipboard::PrimarySelection => xcb::x::ATOM_PRIMARY,
                 },
-                target: conn.atom_utf8_string,
-                property: conn.atom_xsel_data,
-                time: inner.copy_and_paste.time,
-            });
+                inner.copy_and_paste.time,
+            );
+            *inner.copy_and_paste.request_mut(clipboard) = Some(request);
+            if let Err(err) = result {
+                inner.finish_clipboard_request(clipboard, Err(err));
+            }
             Ok(())
         });
 

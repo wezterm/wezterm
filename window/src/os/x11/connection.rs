@@ -5,7 +5,7 @@ use crate::os::x11::xsettings::*;
 use crate::os::Connection;
 use crate::screen::{ScreenInfo, Screens};
 use crate::spawn::*;
-use crate::{Appearance, DeadKeyStatus, ScreenRect};
+use crate::{Appearance, Clipboard, DeadKeyStatus, ScreenRect};
 use anyhow::{anyhow, bail, Context as _};
 use mio::event::Source;
 use mio::unix::SourceFd;
@@ -99,6 +99,7 @@ pub struct XConnection {
     pub(crate) xrm: RefCell<HashMap<String, String>>,
     pub(crate) windows: RefCell<HashMap<xcb::x::Window, Arc<Mutex<XWindowInner>>>>,
     pub(crate) child_to_parent_id: RefCell<HashMap<xcb::x::Window, xcb::x::Window>>,
+    pub(crate) selection_requestors: RefCell<HashMap<xcb::x::Window, (xcb::x::Window, Clipboard)>>,
     should_terminate: RefCell<bool>,
     pub(crate) visual: xcb::x::Visualtype,
     pub(crate) depth: u8,
@@ -648,6 +649,16 @@ impl XConnection {
                 let mut inner = window.lock().unwrap();
                 inner.dispatch_event(event)?;
             }
+        } else if let xcb::Event::X(xcb::x::Event::SelectionNotify(notify)) = event {
+            let route = self.selection_requestors.borrow().get(&window_id).copied();
+            if let Some((parent_id, clipboard)) = route {
+                if let Some(window) = self.window_by_id(parent_id) {
+                    window
+                        .lock()
+                        .unwrap()
+                        .clipboard_selection_notify(clipboard, notify);
+                }
+            }
         }
         Ok(())
     }
@@ -858,6 +869,7 @@ impl XConnection {
             atom_targets,
             windows: RefCell::new(HashMap::new()),
             child_to_parent_id: RefCell::new(HashMap::new()),
+            selection_requestors: RefCell::new(HashMap::new()),
             should_terminate: RefCell::new(false),
             depth,
             visual,
