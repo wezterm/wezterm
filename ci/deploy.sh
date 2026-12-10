@@ -29,6 +29,18 @@ case $OSTYPE in
     rm -rf $zipdir $zipname
     mkdir $zipdir
     cp -r assets/macos/WezTerm.app $zipdir/
+    # Stamp the bundle with the version from the release tag so that
+    # macOS and update checkers do not report the placeholder 0.1.0/1
+    # from the checked-in Info.plist (refs #8423). TAG_NAME looks like
+    # 20240203-110809-5046fc22; Apple expects dot-separated numeric
+    # components, so use the date and time parts: 20240203.110809.
+    VERSION_TAG=${TAG_NAME#nightly-}
+    BUNDLE_VERSION=$(echo "$VERSION_TAG" | sed -E 's/^([0-9]{8})-([0-9]{6}).*/\1.\2/')
+    if [[ "$BUNDLE_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] ; then
+      PLIST=$zipdir/WezTerm.app/Contents/Info.plist
+      /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $BUNDLE_VERSION" "$PLIST"
+      /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUNDLE_VERSION" "$PLIST"
+    fi
     # Omit MetalANGLE for now; it's a bit laggy compared to CGL,
     # and on M1/Big Sur, CGL is implemented in terms of Metal anyway
     rm $zipdir/WezTerm.app/*.dylib
