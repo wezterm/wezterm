@@ -338,17 +338,23 @@ fn mux_notify_client_domain(local_domain_id: DomainId, notif: MuxNotification) -
             })
             .detach();
         }
-        MuxNotification::TabTitleChanged { tab_id, title } => {
+        MuxNotification::TabTitleChanged { tab_id, title: _ } => {
             if let Some(remote_tab_id) = client_domain.local_to_remote_tab_id(tab_id) {
                 if let Some(inner) = client_domain.inner() {
-                    promise::spawn::spawn(async move {
-                        inner
-                            .client
-                            .set_tab_title(codec::TabTitleChanged {
-                                tab_id: remote_tab_id,
-                                title,
-                            })
-                            .await
+                    promise::spawn::spawn_into_main_thread(async move {
+                        let title =
+                            current_tab_title_after(tab_id, std::time::Duration::from_secs(1))
+                                .await;
+                        if let Some(title) = title {
+                            inner
+                                .client
+                                .set_tab_title(codec::TabTitleChanged {
+                                    tab_id: remote_tab_id,
+                                    title,
+                                })
+                                .await?;
+                        }
+                        anyhow::Result::<()>::Ok(())
                     })
                     .detach();
                 }
@@ -393,6 +399,17 @@ fn mux_notify_client_domain(local_domain_id: DomainId, notif: MuxNotification) -
         _ => {}
     }
     true
+}
+
+/// De-bounces the propagation of a tab title to the server, as is done for
+/// WindowTitleChanged: wait, then report the title the tab has now, rather
+/// than the title in the notification.
+/// Echoing the notified title lets two quick changes cycle forever: the server
+/// broadcasts each title it receives, so client and server keep sending each
+/// other's previous title back, and the title flickers between the two values.
+async fn current_tab_title_after(tab_id: TabId, delay: std::time::Duration) -> Option<String> {
+    smol::Timer::after(delay).await;
+    Some(Mux::try_get()?.get_tab(tab_id)?.get_title())
 }
 
 impl ClientDomain {
@@ -1004,5 +1021,40 @@ impl Domain for ClientDomain {
         } else {
             DomainState::Detached
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn tab_title_propagation_reports_the_latest_title() {
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let tab = Arc::new(Tab::new(&TerminalSize::default()));
+        mux.add_tab_no_panes(&tab);
+        tab.set_title("from-server");
+
+        // The title changes again while the propagation of the first change
+        // waits. Only the latest title may go to the server: sending the
+        // older one would make the server broadcast it back to us.
+        let (title, ()) = smol::block_on(smol::future::zip(
+            current_tab_title_after(tab.tab_id(), Duration::from_millis(200)),
+            async {
+                smol::Timer::after(Duration::from_millis(20)).await;
+                tab.set_title("latest");
+            },
+        ));
+        assert_eq!(title.as_deref(), Some("latest"));
+
+        // A tab that was closed in the meantime sends nothing.
+        mux.remove_tab(tab.tab_id());
+        let title = smol::block_on(current_tab_title_after(
+            tab.tab_id(),
+            Duration::from_millis(1),
+        ));
+        assert_eq!(title, None);
     }
 }
