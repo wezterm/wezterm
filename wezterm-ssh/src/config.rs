@@ -241,7 +241,11 @@ impl ParsedConfigFile {
             if let Some(sep) = line.find(|c: char| c == '=' || c.is_whitespace()) {
                 let (k, v) = line.split_at(sep);
                 let k = k.trim().to_lowercase();
-                let v = v[1..].trim();
+                // ssh_config(5): the argument may be separated from the
+                // keyword by whitespace or by optional whitespace and
+                // exactly one `=`, so skip the whole separator.
+                let v = v.trim_start();
+                let v = v.strip_prefix('=').unwrap_or(v).trim();
 
                 let v = if v.starts_with('"') && v.ends_with('"') {
                     &v[1..v.len() - 1]
@@ -1443,6 +1447,45 @@ Config {
     "something": "first",
     "user": "fred",
     "userknownhostsfile": "/home/fred/.ssh/known_hosts /home/fred/.ssh/known_hosts2",
+}
+"#
+        );
+    }
+
+    #[test]
+    fn parse_equals_separator() {
+        let mut config = Config::new();
+
+        let mut fake_env = ConfigMap::new();
+        fake_env.insert("HOME".to_string(), "/home/me".to_string());
+        fake_env.insert("USER".to_string(), "me".to_string());
+        config.assign_environment(fake_env);
+
+        // ssh_config(5) allows `Keyword=value` as well as `Keyword = value`
+        // with whitespace around the `=`; all of these forms must produce
+        // the same values as `Keyword value`.
+        config.add_config_string(
+            r#"
+        Host foo
+            HostName = 10.0.0.1
+            Port=2222
+            User =fred
+            IdentityFile= ~/.ssh/id_foo
+            ForwardAgent  =  yes
+            "#,
+        );
+
+        let opts = config.for_host("foo");
+        snapshot!(
+            opts,
+            r#"
+{
+    "forwardagent": "yes",
+    "hostname": "10.0.0.1",
+    "identityfile": "/home/me/.ssh/id_foo",
+    "port": "2222",
+    "user": "fred",
+    "userknownhostsfile": "/home/me/.ssh/known_hosts /home/me/.ssh/known_hosts2",
 }
 "#
         );
