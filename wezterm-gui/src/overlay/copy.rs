@@ -115,19 +115,24 @@ impl CopyOverlay {
         pane: &Arc<dyn Pane>,
         params: CopyModeParams,
     ) -> anyhow::Result<Arc<dyn Pane>> {
-        let mut cursor = pane.get_cursor_position();
+        let delegate: Arc<dyn Pane> = match config::configuration().copy_mode_behavior {
+            config::CopyModeBehavior::Live => Arc::clone(pane),
+            config::CopyModeBehavior::Freeze => Arc::new(mux::pane::FrozenPane::from_pane(pane)),
+        };
+
+        let mut cursor = delegate.get_cursor_position();
         cursor.shape = termwiz::surface::CursorShape::SteadyBlock;
         cursor.visibility = CursorVisibility::Visible;
 
         let (_domain, _window, tab_id) = mux::Mux::get()
-            .resolve_pane_id(pane.pane_id())
+            .resolve_pane_id(delegate.pane_id())
             .ok_or_else(|| anyhow::anyhow!("no tab contains the current pane"))?;
 
         let window = term_window
             .window
             .clone()
             .ok_or_else(|| anyhow::anyhow!("failed to clone window handle"))?;
-        let dims = pane.get_dimensions();
+        let dims = delegate.get_dimensions();
         let pattern = if params.pattern.is_empty() {
             SAVED_PATTERN
                 .lock()
@@ -142,9 +147,9 @@ impl CopyOverlay {
         let mut render = CopyRenderable {
             cursor,
             window,
-            delegate: Arc::clone(pane),
+            delegate: Arc::clone(&delegate),
             start: None,
-            viewport: term_window.get_viewport(pane.pane_id()),
+            viewport: term_window.get_viewport(delegate.pane_id()),
             results: vec![],
             by_line: HashMap::new(),
             dirty_results: RangeSet::default(),
@@ -174,7 +179,7 @@ impl CopyOverlay {
         };
 
         Ok(Arc::new(CopyOverlay {
-            delegate: Arc::clone(pane),
+            delegate,
             render: shared_render,
             writer: Mutex::new(writer),
         }))
@@ -307,7 +312,10 @@ impl CopyRenderable {
 
         self.results.clear();
         self.by_line.clear();
-        self.result_pos.take();
+        // Whether we are discarding an active search match, which owns the
+        // selection it highlighted. Captured before clearing, and consulted in
+        // the empty-pattern branch below.
+        let had_active_match = self.result_pos.take().is_some();
 
         SAVED_PATTERN.lock().insert(self.tab_id, self.get_pattern());
 
@@ -352,7 +360,16 @@ impl CopyRenderable {
             .detach();
         } else {
             self.searching.take();
-            self.clear_selection();
+            // No pattern to search for, so there are no matches to highlight.
+            // Only drop the selection if it belonged to a match we just
+            // discarded: update_search() also runs on every sequence number
+            // advance of the delegate (see get_lines/with_lines_mut), so
+            // clearing unconditionally would wipe a selection the user made by
+            // hand in Copy Mode as soon as the underlying pane redraws.
+            let should_clear_selection_on_empty_search = had_active_match;
+            if should_clear_selection_on_empty_search {
+                self.clear_selection();
+            }
         }
         self.window.invalidate();
     }
@@ -423,9 +440,7 @@ impl CopyRenderable {
         let pane_id = self.delegate.pane_id();
         self.window
             .notify(TermWindowNotif::Apply(Box::new(move |term_window| {
-                let mut selection = term_window.selection(pane_id);
-                selection.origin.take();
-                selection.range.take();
+                term_window.selection(pane_id).clear();
             })));
     }
 
@@ -562,7 +577,13 @@ impl CopyRenderable {
             })));
     }
 
-    fn close(&self) {
+    fn close(&mut self) {
+        let has_manual_selection = self.start.is_some();
+        let has_active_match = self.result_pos.is_some();
+        let should_clear_selection_on_close = has_manual_selection || has_active_match;
+        if should_clear_selection_on_close {
+            self.clear_selection_mode();
+        }
         TermWindow::schedule_cancel_overlay_for_pane(self.window.clone(), self.delegate.pane_id());
     }
 
@@ -1612,6 +1633,27 @@ impl std::io::Write for SearchOverlayPatternWriter {
     }
 }
 
+#[cfg(test)]
+mod copy_mode_selection_tests {
+    use super::*;
+
+    #[test]
+    fn y_key_copies_clears_selection_and_closes() {
+        let table = copy_key_table();
+        let entry = table
+            .get(&(WKeyCode::Char("y".chars().next().unwrap()), Modifiers::NONE))
+            .expect("y binding must exist in copy_key_table");
+        assert_eq!(
+            entry.action,
+            KeyAssignment::Multiple(vec![
+                KeyAssignment::CopyTo(ClipboardCopyDestination::ClipboardAndPrimarySelection),
+                KeyAssignment::ClearSelection,
+                scroll_to_bottom_and_close(),
+            ])
+        );
+    }
+}
+
 fn is_whitespace_word(word: &str) -> bool {
     if let Some(c) = word.chars().next() {
         c.is_whitespace()
@@ -1959,6 +2001,7 @@ pub fn copy_key_table() -> KeyTable {
             Modifiers::NONE,
             KeyAssignment::Multiple(vec![
                 KeyAssignment::CopyTo(ClipboardCopyDestination::ClipboardAndPrimarySelection),
+                KeyAssignment::ClearSelection,
                 scroll_to_bottom_and_close(),
             ]),
         ),
