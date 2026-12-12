@@ -1,7 +1,8 @@
 use smithay_client_toolkit::seat::pointer::ThemeSpec;
+use smithay_client_toolkit::seat::touch::TouchData;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 
 use crate::wayland::keyboard::KeyboardData;
 use crate::wayland::pointer::PointerUserData;
@@ -51,9 +52,12 @@ impl SeatHandler for WaylandState {
                     .expect("Failed to create pointer");
                 self.pointer = Some(pointer);
             }
-            Capability::Touch /* if self.touch.is_none() */ => {
+            Capability::Touch if self.touch.is_none() => {
                 log::trace!("Setting touch capability");
-                // TODO
+                match self.seat.get_touch(qh, &seat) {
+                    Ok(touch) => self.touch = Some(touch),
+                    Err(err) => log::error!("Failed to create touch: {err:#}"),
+                }
             }
             _ => {}
         }
@@ -74,7 +78,7 @@ impl SeatHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _seat: WlSeat,
+        seat: WlSeat,
         capability: Capability,
     ) {
         match capability {
@@ -87,8 +91,20 @@ impl SeatHandler for WaylandState {
                 self.pointer.take(); // ThemedPointer's drop implementation calls wl_pointer.release() already.
             }
             Capability::Touch => {
+                // Only the first touch-capable seat is bound.
+                let Some(touch) = &self.touch else {
+                    return;
+                };
+                if touch.data::<TouchData>().map(TouchData::seat) != Some(&seat) {
+                    return;
+                }
                 log::trace!("Lost touch capability");
-                // Nothing to do here. (yet)
+                // wl_touch.release was introduced in version 3.
+                if touch.version() >= 3 {
+                    touch.release();
+                }
+                self.touch = None;
+                self.touch_scroll.cancel();
             }
             _ => {}
         }

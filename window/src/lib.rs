@@ -187,6 +187,8 @@ pub enum WindowEvent {
     KeyEvent(KeyEvent),
 
     MouseEvent(MouseEvent),
+    /// A vertical wheel event from a touchscreen, not a pointer movement.
+    TouchScroll(MouseEvent),
     MouseLeave,
 
     AppearanceChanged(Appearance),
