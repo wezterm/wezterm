@@ -153,7 +153,8 @@ else
   fi
 fi
 
-# Surface a latched lua-format check failure as the script's exit status.
-if [[ $lua_format_status -ne 0 ]] ; then
+# Only a `check` run latches a failure to surface; `fix` rewrites the fences and
+# `skip` leaves them alone, so neither may end the script with a non-zero status here.
+if [[ "$LUA_FORMAT" == check && $lua_format_status -ne 0 ]] ; then
   exit $lua_format_status
 fi
