@@ -226,6 +226,14 @@ impl WebGpuState {
         let backends = wgpu::Backends::all();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,
+            #[cfg(windows)]
+            backend_options: wgpu::BackendOptions {
+                dx12: wgpu::Dx12BackendOptions {
+                    presentation_system: wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             ..Default::default()
         });
         let surface = unsafe {
@@ -372,18 +380,21 @@ impl WebGpuState {
             width: init_width,
             height: init_height,
             present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: if caps
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
-            {
-                wgpu::CompositeAlphaMode::PostMultiplied
-            } else if caps
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-            {
-                wgpu::CompositeAlphaMode::PreMultiplied
-            } else {
-                wgpu::CompositeAlphaMode::Auto
+            alpha_mode: {
+                use wgpu::CompositeAlphaMode::*;
+                // The framebuffer holds premultiplied color (cleared to
+                // transparent black and blended with ALPHA_BLENDING), and
+                // DXGI composition swapchains don't support straight alpha.
+                let order: &[wgpu::CompositeAlphaMode] = if cfg!(windows) {
+                    &[PreMultiplied, PostMultiplied]
+                } else {
+                    &[PostMultiplied, PreMultiplied]
+                };
+                order
+                    .iter()
+                    .copied()
+                    .find(|m| caps.alpha_modes.contains(m))
+                    .unwrap_or(Auto)
             },
             view_formats,
             desired_maximum_frame_latency: 2,
