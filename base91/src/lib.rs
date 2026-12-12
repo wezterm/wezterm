@@ -38,7 +38,7 @@ use std::io::Write;
 const ENCTAB: [u8; 91] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~\"";
 
 /// An invalid mapping; used to represent positions in DECTAB that have no valid
-/// representation in the original input data.  These are skipped; this accomodates
+/// representation in the original input data.  These are skipped; this accommodates
 /// breaking the data in eg: whitespace separated lines.
 const INV: u8 = 91;
 const DECTAB: [u8; 256] = [

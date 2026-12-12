@@ -12,7 +12,7 @@ pub struct UnixDomain {
     #[dynamic(validate = "validate_domain_name")]
     pub name: String,
 
-    /// The path to the socket.  If unspecified, a resonable default
+    /// The path to the socket.  If unspecified, a reasonable default
     /// value will be computed.
     pub socket_path: Option<PathBuf>,
 
