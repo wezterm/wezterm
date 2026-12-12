@@ -204,6 +204,14 @@ fn editor_shortcut_key(key: Key, mods: Modifiers, physical: Option<::window::Phy
     key
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn retain_held_keys(
+    keys: &mut std::collections::HashSet<u32>,
+    is_down: impl Fn(u32) -> bool,
+) {
+    keys.retain(|&code| is_down(code));
+}
+
 fn suppress_modal_key(
     keys_down: &mut std::collections::HashSet<u32>,
     raw_code: u32,
@@ -240,6 +248,30 @@ fn modal_key_has_release(
 #[cfg(test)]
 mod editor_key_tests {
     use super::*;
+
+    #[test]
+    fn rename_graphical_editing_bypasses_terminal_remapping() {
+        use ::termwiz::input::KeyCode as KC;
+        let convert = super::super::TermWindow::convert_key;
+        for bs in [KeyCode::Char('\u{08}'), KeyCode::Composed("\u{08}".into())] {
+            assert!(matches!(convert(&bs, false), Key::Code(KC::Backspace)));
+            assert!(matches!(convert(&bs, true), Key::Code(KC::Delete)));
+        }
+        let del = KeyCode::Char('\u{7f}');
+        assert!(matches!(convert(&del, false), Key::Code(KC::Delete)));
+        assert!(matches!(convert(&del, true), Key::Code(KC::Backspace)));
+    }
+
+    #[test]
+    fn rename_focus_return_preserves_only_keys_still_held() {
+        let mut keys = [13, 65].iter().copied().collect();
+        retain_held_keys(&mut keys, |code| code == 13);
+        // Enter is repeating. A was released elsewhere and is a new press.
+        assert!(suppress_modal_key(&mut keys, 13, true));
+        assert!(!suppress_modal_key(&mut keys, 65, true));
+        assert!(suppress_modal_key(&mut keys, 13, false));
+        assert!(!suppress_modal_key(&mut keys, 13, true));
+    }
 
     #[test]
     fn rename_held_keys_do_not_repeat_into_pane_after_editor_closes() {
@@ -776,7 +808,10 @@ impl super::TermWindow {
         if let Some(raw) = &window_key.raw {
             // Once the editor closes, keep swallowing its held keys through
             // auto-repeat and release. While it is open, repeats still edit.
-            if (modal.is_none() || !window_key.key_is_down)
+            // On Windows raw hardware repeats were handled before translation.
+            // WM_CHAR and WM_IME_CHAR carry character values, not virtual keys.
+            if !cfg!(windows)
+                && (modal.is_none() || !window_key.key_is_down)
                 && suppress_modal_key(
                     &mut self.modal_keys_down,
                     raw.raw_code,
@@ -956,23 +991,14 @@ impl super::TermWindow {
     }
 
     pub(super) fn win_key_code_to_modal_key_code(&self, key: &::window::KeyCode) -> Key {
-        // A terminal's BS/DEL remapping must not change graphical text editing,
-        // including keys sent through the Lua perform_action API.
-        match (
-            self.win_key_code_to_termwiz_key_code(key),
-            self.config.swap_backspace_and_delete,
-        ) {
-            (Key::Code(::termwiz::input::KeyCode::Backspace), true) => {
-                Key::Code(::termwiz::input::KeyCode::Delete)
-            }
-            (Key::Code(::termwiz::input::KeyCode::Delete), true) => {
-                Key::Code(::termwiz::input::KeyCode::Backspace)
-            }
-            (key, _) => key,
-        }
+        Self::convert_key(key, false)
     }
 
     pub fn win_key_code_to_termwiz_key_code(&self, key: &::window::KeyCode) -> Key {
+        Self::convert_key(key, self.config.swap_backspace_and_delete)
+    }
+
+    fn convert_key(key: &::window::KeyCode, swap: bool) -> Key {
         use ::termwiz::input::KeyCode as KC;
         use ::window::KeyCode as WK;
 
@@ -981,14 +1007,14 @@ impl super::TermWindow {
             WK::Char('\r') => KC::Enter,
             WK::Char('\t') => KC::Tab,
             WK::Char('\u{08}') => {
-                if self.config.swap_backspace_and_delete {
+                if swap {
                     KC::Delete
                 } else {
                     KC::Backspace
                 }
             }
             WK::Char('\u{7f}') => {
-                if self.config.swap_backspace_and_delete {
+                if swap {
                     KC::Backspace
                 } else {
                     KC::Delete
@@ -996,9 +1022,7 @@ impl super::TermWindow {
             }
             WK::Char('\u{1b}') => KC::Escape,
             WK::RawCode(_) => return Key::None,
-            WK::Physical(phys) => {
-                return self.win_key_code_to_termwiz_key_code(&phys.to_key_code())
-            }
+            WK::Physical(phys) => return Self::convert_key(&phys.to_key_code(), swap),
 
             WK::Char(c) => KC::Char(*c),
             WK::Composed(ref s) => {
@@ -1006,7 +1030,7 @@ impl super::TermWindow {
                 if let Some(first_char) = chars.next() {
                     if chars.next().is_none() {
                         // Was just a single char after all
-                        return self.win_key_code_to_termwiz_key_code(&WK::Char(first_char));
+                        return Self::convert_key(&WK::Char(first_char), swap);
                     }
                 }
                 return Key::Composed(s.to_owned());

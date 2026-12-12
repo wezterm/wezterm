@@ -23,7 +23,7 @@ fmt:
 	cargo +nightly fmt
 
 docs:
-	ci/build-docs.sh
+	ci/make-docs.sh build
 
 servedocs:
-	ci/build-docs.sh serve
+	ci/make-docs.sh serve

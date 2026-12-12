@@ -291,16 +291,44 @@ struct SelectionDrag {
 struct MeasuredText {
     font: std::rc::Rc<LoadedFont>,
     generation: usize,
+    highlight: Range<usize>,
     text: String,
     positions: Vec<(usize, f32)>,
 }
 
-fn pasted_title(text: &str) -> &str {
-    text.trim_end_matches(['\r', '\n'])
+pub(super) fn pasted_title(text: &str) -> Option<&str> {
+    let line = text.trim_end_matches(['\r', '\n']);
+    // An empty paste or drop should not delete the selection.
+    (!line.is_empty()).then_some(line)
 }
 
-fn composition_active(status: &DeadKeyStatus) -> bool {
-    matches!(status, DeadKeyStatus::Composing(text) if !text.is_empty())
+fn composition_active(status: &DeadKeyStatus, system_preedit: bool) -> bool {
+    matches!(status, DeadKeyStatus::Composing(text) if system_preedit || !text.is_empty())
+}
+
+fn composing(window: &TermWindow) -> bool {
+    composition_active(
+        &window.dead_key_status,
+        cfg!(windows) && window.config.ime_preedit_rendering == config::ImePreeditRendering::System,
+    )
+}
+
+// Cropping may split a ligature. Check the width of the actual visible
+// runs before drawing. Always retain the caret boundary.
+fn fit_clipped_range(
+    (mut start, mut end): (usize, usize),
+    cursor: usize,
+    available: f32,
+    width: impl Fn(usize, usize) -> anyhow::Result<f32>,
+) -> anyhow::Result<(usize, usize)> {
+    while start < end && width(start, end)? > available {
+        if end > cursor {
+            end -= 1;
+        } else {
+            start += 1;
+        }
+    }
+    Ok((start, end))
 }
 
 fn visible_text_range(
@@ -329,6 +357,7 @@ fn visible_text_range(
 
 pub struct TabRename {
     tab_id: TabId,
+    window_id: WindowId,
     session: u64,
     input: RefCell<Input>,
     elements: RefCell<Vec<ComputedElement>>,
@@ -341,7 +370,8 @@ pub struct TabRename {
 
 impl TabRename {
     pub fn new(term_window: &TermWindow, tab_id: TabId) -> Option<Self> {
-        if term_window.tab_state(tab_id).overlay.is_some() {
+        // A preedit started in a pane belongs to that pane.
+        if composing(term_window) || term_window.tab_state(tab_id).overlay.is_some() {
             return None;
         }
         let mux = Mux::get();
@@ -358,6 +388,7 @@ impl TabRename {
         };
         Some(Self {
             tab_id,
+            window_id: term_window.mux_window_id,
             session: NEXT_EDITOR.fetch_add(1, Ordering::Relaxed),
             input: RefCell::new(Input::new(visible_title(&title))),
             elements: RefCell::new(vec![]),
@@ -370,31 +401,37 @@ impl TabRename {
     }
 
     fn target_index(&self, term_window: &TermWindow) -> Option<usize> {
+        if term_window.mux_window_id != self.window_id {
+            return None;
+        }
         Mux::get()
-            .get_window(term_window.mux_window_id)?
+            .get_window(self.window_id)?
             .get_tab_idx_for_id(self.tab_id)
     }
 
+    fn discard_missing_target(&self, term_window: &mut TermWindow) {
+        // A delayed IME result must not fall through to a different pane.
+        // Keep capturing input until the OS ends composition.
+        if !composing(term_window) {
+            term_window.cancel_modal();
+        }
+    }
+
     fn finish(&self, term_window: &mut TermWindow, commit: bool) {
-        let title = if commit {
+        let title = if commit && term_window.mux_window_id == self.window_id {
             self.input.borrow().changed_title().map(str::to_owned)
         } else {
             None
         };
         term_window.cancel_modal();
-        commit_title_in_window(
-            &Mux::get(),
-            term_window.mux_window_id,
-            self.tab_id,
-            title.as_deref(),
-        );
+        commit_title_in_window(&Mux::get(), self.window_id, self.tab_id, title.as_deref());
         term_window.update_title_post_status();
     }
 
     fn insert(&self, text: &str, term_window: &mut TermWindow) {
         self.drag.borrow_mut().take();
         if self.target_index(term_window).is_none() {
-            self.finish(term_window, false);
+            self.discard_missing_target(term_window);
             return;
         }
         self.input.borrow_mut().replace(text);
@@ -430,7 +467,9 @@ impl TabRename {
                             // Never paste a late clipboard response into another
                             // editor or into a terminal after this editor closes.
                             if editor.session == session {
-                                editor.insert(pasted_title(&text), term_window);
+                                if let Some(line) = pasted_title(&text) {
+                                    editor.insert(line, term_window);
+                                }
                             }
                         }
                     }
@@ -458,7 +497,7 @@ impl TabRename {
         let index = match self.target_index(term_window) {
             Some(index) => index,
             None => {
-                term_window.cancel_modal();
+                self.discard_missing_target(term_window);
                 return Ok(vec![]);
             }
         };
@@ -573,12 +612,22 @@ impl TabRename {
         } else {
             (input.edit.cursor, input.selection(), 0..0)
         };
+        // Match the actual rendering runs. A selection or IME preedit can
+        // break a ligature and change the width used to fit the viewport.
+        let highlight = if !preedit.is_empty() {
+            preedit.clone()
+        } else if !selection.is_empty() {
+            selection.clone()
+        } else {
+            0..0
+        };
         let cached = self
             .measured
             .borrow()
             .as_ref()
             .filter(|cached| {
-                cached.text == display_text
+                cached.highlight == highlight
+                    && cached.text == display_text
                     && cached.generation == term_window.shape_generation
                     && std::rc::Rc::ptr_eq(&cached.font, &font)
             })
@@ -586,10 +635,12 @@ impl TabRename {
         let measured = match cached {
             Some(measured) => measured,
             None => {
-                let positions = text_positions(&font, &display_text)?;
+                let positions =
+                    run_positions(&display_text, &highlight, |s| text_positions(&font, s))?;
                 self.measured.borrow_mut().replace(MeasuredText {
                     font: font.clone(),
                     generation: term_window.shape_generation,
+                    highlight: highlight.clone(),
                     text: display_text.clone(),
                     positions: positions.clone(),
                 });
@@ -597,21 +648,35 @@ impl TabRename {
             }
         };
         let cursor_index = measured.iter().position(|(idx, _)| *idx >= cursor).unwrap();
+        let range = visible_text_range(&measured, cursor_index, input.view_start, available);
         let (start_index, end_index) =
-            visible_text_range(&measured, cursor_index, input.view_start, available);
+            fit_clipped_range(range, cursor_index, available, |lo, hi| {
+                let start = measured[lo].0;
+                let end = measured[hi].0;
+                if start == 0 && end == display_text.len() {
+                    return Ok(measured[hi].1);
+                }
+                let mark = (highlight.start.clamp(start, end) - start)
+                    ..(highlight.end.clamp(start, end) - start);
+                let spans = run_positions(&display_text[start..end], &mark, |s| {
+                    text_positions(&font, s)
+                })?;
+                Ok(spans.last().unwrap().1)
+            })?;
         let start = measured[start_index].0;
         // Preedit offsets belong to temporary display text, not the buffer.
         if composition.is_none() {
             input.view_start = start;
         }
         let end = measured[end_index].0;
+        // Selection and preedit split the shaped run. Use the actual spans
+        // for hit testing and caret placement, including partial ligatures.
+        let mut positions = vec![(start, text_x)];
         let mut x = text_x;
         let mut boundaries = vec![
             start,
-            selection.start.clamp(start, end),
-            selection.end.clamp(start, end),
-            preedit.start.clamp(start, end),
-            preedit.end.clamp(start, end),
+            highlight.start.clamp(start, end),
+            highlight.end.clamp(start, end),
             end,
         ];
         boundaries.sort_unstable();
@@ -651,10 +716,23 @@ impl TabRename {
                         ..colors(text_color, background)
                     }),
             )?;
-            x += span.bounds.width();
+            let next_x = x + span.bounds.width();
+            if boundaries.len() == 2 && start == 0 && end == display_text.len() {
+                positions.extend(measured.iter().skip(1).map(|(idx, dx)| (*idx, x + dx)));
+            } else {
+                for (idx, dx) in text_positions(&font, text)?.into_iter().skip(1) {
+                    let pos = if idx == text.len() { next_x } else { x + dx };
+                    positions.push((range.start + idx, pos));
+                }
+            }
+            x = next_x;
             computed.push(span);
         }
-        let caret_x = text_x + (measured[cursor_index].1 - measured[start_index].1).min(available);
+        let caret_x = positions
+            .iter()
+            .find(|(idx, _)| *idx >= cursor)
+            .map_or(x, |(_, pos)| *pos)
+            .min(text_x + available);
         let caret = euclid::rect(
             caret_x as isize,
             text_y as isize,
@@ -674,10 +752,6 @@ impl TabRename {
                 .min_height(Some(Dimension::Pixels(metrics.cell_size.height as f32)))
                 .colors(colors(fg, fg)),
         )?);
-        let positions = measured[start_index..=end_index]
-            .iter()
-            .map(|(idx, width)| (*idx, text_x + width - measured[start_index].1))
-            .collect();
         *self.hit_positions.borrow_mut() = positions;
         if input.error {
             let error_y = if rect.max_y() + metrics.cell_size.height as f32 + 8. * scale <= height {
@@ -718,6 +792,30 @@ fn find_close_button(element: &ComputedElement, tab_idx: usize) -> Option<&Compu
             .find_map(|child| find_close_button(child, tab_idx));
     }
     None
+}
+
+fn run_positions(
+    text: &str,
+    highlight: &Range<usize>,
+    measure: impl Fn(&str) -> anyhow::Result<Vec<(usize, f32)>>,
+) -> anyhow::Result<Vec<(usize, f32)>> {
+    if highlight.is_empty() || *highlight == (0..text.len()) {
+        return measure(text);
+    }
+    let mut result = vec![(0, 0.)];
+    for range in [
+        0..highlight.start,
+        highlight.clone(),
+        highlight.end..text.len(),
+    ] {
+        if !range.is_empty() {
+            let x = result.last().unwrap().1;
+            for (idx, dx) in measure(&text[range.clone()])?.into_iter().skip(1) {
+                result.push((range.start + idx, x + dx));
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn text_positions(font: &LoadedFont, text: &str) -> anyhow::Result<Vec<(usize, f32)>> {
@@ -810,7 +908,7 @@ impl Modal for TabRename {
     }
 
     fn focus_lost(&self, term_window: &mut TermWindow) {
-        if composition_active(&term_window.dead_key_status) {
+        if composing(term_window) {
             return;
         }
         self.finish(term_window, true);
@@ -853,18 +951,13 @@ impl Modal for TabRename {
         term_window: &mut TermWindow,
     ) -> anyhow::Result<bool> {
         // Composition can start before the first paint establishes bounds.
-        if composition_active(&term_window.dead_key_status) {
+        if composing(term_window) {
             return Ok(true);
         }
         let rect = match self.bounds.get() {
             Some(rect) => rect,
-            None => {
-                if matches!(event.kind, MouseEventKind::Press(_)) {
-                    self.finish(term_window, true);
-                    return Ok(false);
-                }
-                return Ok(true);
-            }
+            // Until the first paint we can't identify a click outside.
+            None => return Ok(true),
         };
         let inside = event.coords.x as f32 >= rect.min_x()
             && (event.coords.x as f32) < rect.max_x()
@@ -875,7 +968,9 @@ impl Modal for TabRename {
             && !dragging
             && matches!(
                 event.kind,
-                MouseEventKind::Move | MouseEventKind::VertWheel(_) | MouseEventKind::HorzWheel(_)
+                MouseEventKind::Move
+                    | MouseEventKind::VertScrollLines(_)
+                    | MouseEventKind::HorzScrollCols(_)
             )
         {
             return Ok(false);
@@ -948,6 +1043,9 @@ impl Modal for TabRename {
                 self.drag.borrow_mut().take();
             }
             MouseEventKind::Press(_) if !inside => {
+                // Forward activation, but don't pair this dismissal with an
+                // earlier tab press and immediately open another editor.
+                term_window.last_tab_press = None;
                 self.finish(term_window, true);
                 return Ok(false);
             }
@@ -974,14 +1072,12 @@ impl Modal for TabRename {
             self.drag.borrow_mut().take();
         }
         if self.target_index(term_window).is_none() {
-            self.finish(term_window, false);
+            self.discard_missing_target(term_window);
             return Ok(true);
         }
         // Let the OS finish or cancel composition before a subsequent Enter
         // or Escape dismisses the field that must receive its result.
-        if composition_active(&term_window.dead_key_status)
-            && matches!(key, KeyCode::Enter | KeyCode::Escape)
-        {
+        if composing(term_window) && matches!(key, KeyCode::Enter | KeyCode::Escape) {
             return Ok(true);
         }
         if key == KeyCode::Escape {
@@ -1173,6 +1269,28 @@ mod tests {
     }
 
     #[test]
+    fn rename_viewport_accounts_for_a_split_ligature() {
+        let measure = |s: &str| {
+            Ok(cluster_positions(
+                s,
+                &[(0, if s == "fi" { 8. } else { 6. })],
+            ))
+        };
+        let whole = run_positions("fi", &(0..0), measure).unwrap();
+        let split = run_positions("fi", &(0..1), measure).unwrap();
+        assert_eq!(visible_text_range(&whole, 2, 0, 10.), (0, 2));
+        assert_eq!(visible_text_range(&split, 2, 0, 10.), (1, 2));
+        assert_eq!(split, vec![(0, 0.), (1, 6.), (2, 12.)]);
+        let range = visible_text_range(&whole, 2, 0, 5.);
+        assert_eq!(range, (1, 2));
+        let actual = fit_clipped_range(range, 2, 5., |lo, hi| {
+            Ok(measure(&"fi"[lo..hi])?.last().unwrap().1)
+        })
+        .unwrap();
+        assert_eq!(actual, (2, 2));
+    }
+
+    #[test]
     fn rename_viewport_uses_grapheme_boundaries_and_keeps_the_caret_visible() {
         let positions = [(0, 0.), (3, 20.), (14, 40.), (15, 50.)];
         assert_eq!(visible_text_range(&positions, 3, 0, 30.), (1, 3));
@@ -1229,6 +1347,20 @@ mod tests {
         input.replace("本");
         input.undo(true);
         assert_eq!(input.edit.text, "abc本");
+    }
+
+    #[test]
+    fn rename_undo_restores_selected_title_after_composed_input() {
+        for text in ["日本語", ""] {
+            let mut input = Input::new("Original".into());
+            input.replace(text);
+            assert_eq!(input.edit.text, text);
+            input.undo(false);
+            assert_eq!(input.selected_text(), "Original");
+            assert_eq!(input.changed_title(), None);
+            input.undo(true);
+            assert_eq!(input.edit.text, text);
+        }
     }
 
     #[test]
@@ -1296,12 +1428,34 @@ mod tests {
     }
 
     #[test]
-    fn rename_clipboard_accepts_a_copied_line_ending_but_not_multiple_lines() {
+    fn rename_system_preedit_retains_input_without_visible_text() {
+        let empty = DeadKeyStatus::Composing(String::new());
+        assert!(composition_active(&empty, true));
+        assert!(!composition_active(&empty, false));
+        for system in [true, false] {
+            assert!(composition_active(
+                &DeadKeyStatus::Composing("あ".into()),
+                system
+            ));
+            assert!(!composition_active(&DeadKeyStatus::None, system));
+        }
+    }
+
+    #[test]
+    fn rename_empty_drop_or_paste_leaves_the_selection_alone() {
+        assert_eq!(pasted_title(""), None);
+        assert_eq!(pasted_title("\r\n"), None);
+        assert_eq!(pasted_title("  \n"), Some("  "));
+    }
+
+    #[test]
+    fn rename_drop_and_paste_accept_a_line_ending_but_not_multiple_lines() {
         let mut input = Input::new("Original".into());
-        input.replace(pasted_title("Project\r\n"));
+        input.replace(pasted_title("Project\n").unwrap());
+        assert_eq!(pasted_title("Project\r\n"), Some("Project"));
         assert_eq!(input.edit.text, "Project");
         input.select_all();
-        input.replace(pasted_title("two\nlines\n"));
+        input.replace(pasted_title("two\nlines\n").unwrap());
         assert_eq!(input.selected_text(), "Project");
         assert!(input.error);
     }

@@ -22,6 +22,17 @@ usually the best available version.
 As features stabilize some brief notes about them will accumulate here.
 
 #### Changed
+* Mouse scrolling is now unified to 3 lines per wheel tick by default for ~all platforms.
+  Previously, a traditional (non-precise) wheel scrolled 1 line per tick on macOS.
+  Scrolling may now feel a bit different but more correct, tweak as needed with the new
+  [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md) option.
+* Alt-screen arrow emulation now defaults to the normal scrolled lines, so we can now scroll
+  line-by-line on alt-screen with a touchpad!
+* [alternate_buffer_wheel_scroll_speed](config/lua/config/alternate_buffer_wheel_scroll_speed.md)
+  is deprecated and reworked (more flexible) with new option
+  [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
+  While it is set, its value completely overrides the new option.
+  Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for details.
 * fonts: Default dim/bold text now looks more contrasting, see #8049 for examples.
   Thanks to @bfoersterling (testing) & @hphng for his first OSS contribution! #8097
 * DECRQCRA is now disabled by default to prevent silent screen scraping.
@@ -80,6 +91,9 @@ As features stabilize some brief notes about them will accumulate here.
 * Edit tab names directly in the tab bar by double-clicking a tab. The
   [RenameTab](config/lua/keyassignment/RenameTab.md) action is available in the
   Command Palette and can be assigned a shortcut; it has no default binding.
+* Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
+  and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
+  Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.

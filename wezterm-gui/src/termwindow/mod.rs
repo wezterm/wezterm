@@ -538,6 +538,7 @@ impl TermWindow {
         if self.focused.is_none() {
             self.last_mouse_click = None;
             self.last_tab_press = None;
+            #[cfg(target_os = "macos")]
             self.modal_keys_down.clear();
             if let Some(modal) = self.get_modal() {
                 modal.focus_lost(self);
@@ -549,6 +550,22 @@ impl TermWindow {
             for state in self.pane_state.borrow_mut().values_mut() {
                 state.mouse_terminal_coords.take();
             }
+        }
+
+        #[cfg(windows)]
+        if focused {
+            // Key-up may have gone to another application. Reconcile only
+            // keys captured by the editor, using this thread's input queue.
+            keyevent::retain_held_keys(&mut self.modal_keys_down, |vk| unsafe {
+                winapi::um::winuser::GetKeyState(vk as i32) < 0
+            });
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if focused && !self.modal_keys_down.is_empty() {
+            Connection::get()
+                .unwrap()
+                .retain_held_keys(&mut self.modal_keys_down);
         }
 
         // Reset the cursor blink phase
@@ -919,7 +936,9 @@ impl TermWindow {
         if let Some(modal) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
             match &event {
                 WindowEvent::DroppedString(text) => {
-                    modal.text_input(text, self)?;
+                    if let Some(line) = tabrename::pasted_title(text) {
+                        modal.text_input(line, self)?;
+                    }
                     window.invalidate();
                     return Ok(true);
                 }
@@ -2591,10 +2610,12 @@ impl TermWindow {
     fn scroll_by_current_event_wheel_delta(&mut self, pane: &Arc<dyn Pane>) -> anyhow::Result<()> {
         if let Some(event) = &self.current_mouse_event {
             let amount = match event.kind {
-                MouseEventKind::VertWheel(amount) => -amount,
+                // Lines are positive-up, but the viewport index that
+                // scroll_by_line uses is positive-down, so negate.
+                MouseEventKind::VertScrollLines(amount) => -(amount as isize),
                 _ => return Ok(()),
             };
-            self.scroll_by_line(amount.into(), pane)?;
+            self.scroll_by_line(amount, pane)?;
         }
         Ok(())
     }
