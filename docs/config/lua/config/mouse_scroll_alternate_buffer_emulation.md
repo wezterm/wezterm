@@ -39,16 +39,19 @@ Setting an axis to `0` disables the emulation for that axis.
 config.mouse_scroll_alternate_buffer_emulation = 3
 
 -- follow the scroll amount on both axes (the default)
-config.mouse_scroll_alternate_buffer_emulation = "match-primary"
+config.mouse_scroll_alternate_buffer_emulation = 'match-primary'
 
 -- follow the scroll amount vertically, but force one press left/right
-config.mouse_scroll_alternate_buffer_emulation = { vertical = "match-primary", horizontal = 1 }
+config.mouse_scroll_alternate_buffer_emulation =
+  { vertical = 'match-primary', horizontal = 1 }
 
 -- follow the scroll amount vertically, but disable left/right emulation
-config.mouse_scroll_alternate_buffer_emulation = { vertical = "match-primary", horizontal = 0 }
+config.mouse_scroll_alternate_buffer_emulation =
+  { vertical = 'match-primary', horizontal = 0 }
 
 -- explicit per-axis counts
-config.mouse_scroll_alternate_buffer_emulation = { vertical = 2, horizontal = 1 }
+config.mouse_scroll_alternate_buffer_emulation =
+  { vertical = 2, horizontal = 1 }
 ```
 
 This option replaces the deprecated
