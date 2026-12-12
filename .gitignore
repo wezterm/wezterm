@@ -1,24 +1,56 @@
-/.tag
 .DS_Store
-dhat-heap.json
-/docs/_site
-/docs/favicon.png
-/docs/favicon.svg
-/docs/fonts/*
-/mkdocs.yml
-/PKGBUILD
-/WezTerm*.zip
-/WezTerm*.exe
-/wezterm*.deb
-/wezterm*.tar.xz
-/pkg
+.idea/
+
+# Build artefacts
 /target/
 /wezterm-char-props/codegen/target
 /wezterm-char-props/codegen/Cargo.lock
 /termwiz/codegen/target
 /termwiz/codegen/Cargo.lock
+.cache/
+
+# Debug artefacts
+dhat-heap.json
+/perf.data*
+**/*.rs.bk
+.*.sw*
+/esctest.log
+
+# Release artefacts
+/.tag
+/AppDir
+/assets/flatpak/generated-sources.json
+/pkg
+/PKGBUILD
+/WezTerm*.AppImage
+/WezTerm*.AppImage.zsync
+/WezTerm*.exe
+/WezTerm*.zip
+/WezTerm-macos-*
+/wezterm*-src.tar.gz
+/wezterm*.deb
+/wezterm*.tar.xz
+/wezterm-linuxbrew.rb
+/wezterm.rb
+/winget-pkgs
+
+# Python runtime caches/build/deps
+/ci/.venv/
+/ci/*.egg-info/
+__pycache__/
+
+# Nix build result symlinks
+/nix/result*
+# VM state (for VM tests)
+*.qcow2
+
+# Docs - ignore generated files
+/mkdocs.yml
 /gh_pages/
-/.cache/
+/docs/_site
+/docs/favicon.png
+/docs/favicon.svg
+/docs/fonts/*
 /docs/releases.json
 /docs/SUMMARY.md
 /docs/cli/cli/index.md
@@ -49,20 +81,3 @@ dhat-heap.json
 /docs/config/lua/window-events/index.md
 /docs/config/lua/window/index.md
 /docs/mermaid.min.js
-**/*.rs.bk
-.*.sw*
-/esctest.log
-/AppDir
-/WezTerm*.AppImage
-/WezTerm*.AppImage.zsync
-/WezTerm-macos-*
-/wezterm*-src.tar.gz
-/wezterm-linuxbrew.rb
-/wezterm.rb
-/perf.data*
-.idea/
-/winget-pkgs
-/assets/flatpak/generated-sources.json
-/__pycache__/
-/nix/result
-*.qcow2
