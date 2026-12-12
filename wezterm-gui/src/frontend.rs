@@ -260,7 +260,11 @@ impl GuiFrontEnd {
                     let window_id = None;
                     let pane_id = None;
                     let cmd = None;
-                    let cwd = None;
+                    // Finder also sends folders through application:openFile:.
+                    let cwd = std::path::Path::new(&file_name)
+                        .is_dir()
+                        .then(|| file_name.clone());
+                    let is_script = cwd.is_none();
                     let workspace = mux.active_workspace();
 
                     match mux
@@ -278,8 +282,10 @@ impl GuiFrontEnd {
                     {
                         Ok((_tab, pane, _window_id)) => {
                             log::trace!("Spawned {file_name} as pane_id {}", pane.pane_id());
-                            let mut writer = pane.writer();
-                            write!(writer, "{quoted_file_name} ; exit\n").ok();
+                            if is_script {
+                                let mut writer = pane.writer();
+                                write!(writer, "{quoted_file_name} ; exit\n").ok();
+                            }
                         }
                         Err(err) => {
                             log::error!("Failed to spawn {file_name}: {err:#?}");

@@ -70,6 +70,7 @@ extern "C" fn application_will_finish_launching(
 
 extern "C" fn application_did_finish_launching(this: &mut Object, _sel: Sel, _notif: *mut Object) {
     log::debug!("application_did_finish_launching");
+    STARTUP_DIR.with(|(tx, _)| tx.close());
     unsafe {
         (*this).set_ivar("launched", YES);
     }
@@ -112,20 +113,40 @@ extern "C" fn wezterm_perform_key_assignment(
     }
 }
 
+thread_local! {
+    static STARTUP_DIR: (async_channel::Sender<String>, async_channel::Receiver<String>) =
+        async_channel::bounded(1);
+}
+
+impl Connection {
+    pub async fn take_startup_dir() -> Option<String> {
+        // The main queue can run before AppKit delivers the initial open event.
+        let receiver = STARTUP_DIR.with(|(_, rx)| rx.clone());
+        receiver.recv().await.ok()
+    }
+}
+
 extern "C" fn application_open_file(
     this: &mut Object,
     _sel: Sel,
     _app: *mut Object,
     file_name: *mut Object,
-) {
+) -> BOOL {
     let launched: BOOL = unsafe { *this.get_ivar("launched") };
-    if launched == YES {
-        let file_name = unsafe { nsstring_to_str(file_name) }.to_string();
-        if let Some(conn) = Connection::get() {
-            log::debug!("application_open_file {file_name}");
-            conn.dispatch_app_event(ApplicationEvent::OpenCommandScript(file_name));
+    let file_name = unsafe { nsstring_to_str(file_name) }.to_string();
+    if launched == NO {
+        // Finder delivers the folder before the initial window is created.
+        if std::path::Path::new(&file_name).is_dir() {
+            return super::to_yes_no(STARTUP_DIR.with(|(tx, _)| tx.try_send(file_name).is_ok()));
         }
+        return NO;
     }
+    if let Some(conn) = Connection::get() {
+        log::debug!("application_open_file {file_name}");
+        conn.dispatch_app_event(ApplicationEvent::OpenCommandScript(file_name));
+        return YES;
+    }
+    NO
 }
 
 extern "C" fn application_dock_menu(
@@ -164,7 +185,8 @@ fn get_class() -> &'static Class {
             );
             cls.add_method(
                 sel!(application:openFile:),
-                application_open_file as extern "C" fn(&mut Object, Sel, *mut Object, *mut Object),
+                application_open_file
+                    as extern "C" fn(&mut Object, Sel, *mut Object, *mut Object) -> BOOL,
             );
             cls.add_method(
                 sel!(applicationDockMenu:),
