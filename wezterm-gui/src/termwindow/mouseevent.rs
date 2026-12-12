@@ -35,11 +35,11 @@ impl super::TermWindow {
     }
 
     fn leave_ui_item(&mut self, item: &UIItem) {
+        // The tab bar's hover state is refreshed by our callers once
+        // last_ui_item reflects the new item, so there is nothing to do here
         match item.item_type {
-            UIItemType::TabBar(_) => {
-                self.update_title_post_status();
-            }
-            UIItemType::CloseTab(_)
+            UIItemType::TabBar(_)
+            | UIItemType::CloseTab(_)
             | UIItemType::AboveScrollThumb
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
