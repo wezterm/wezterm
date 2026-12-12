@@ -112,6 +112,75 @@ pub struct ImageCell {
     /// For the kitty protocol: the placement id for this cell.
     /// Must be in sync with the attached image id/data.
     placement_id: Option<u32>,
+    /// The texture coordinates are this cell's position within a grid of
+    /// cells that the image is to be fit into at render time, preserving
+    /// its aspect ratio and centered, rather than a slice of the image.
+    fit_to_grid: bool,
+}
+
+/// What a cell draws of an image that is fit into a grid of cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridFittedTile {
+    pub top_left: TextureCoordinate,
+    pub bottom_right: TextureCoordinate,
+    /// The area of the cell to draw into, in pixels from its top left
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// The part of a cell along one axis that the fitted image covers, as
+/// (texture start, texture end, pixels start, pixels end). Rounding recovers
+/// exact grid positions, so that neighboring cells meet without seams.
+fn fit_axis(
+    (start, end): (f32, f32),
+    fitted_image: f32,
+    cell: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let cells = (1.0 / (end - start) + 0.5) as u32 as f32;
+    let cell_start = (start * cells + 0.5) as u32 as f32 * cell;
+    let image_start = (cells * cell - fitted_image) / 2.0;
+
+    let visible_start = cell_start.max(image_start);
+    let visible_end = (cell_start + cell).min(image_start + fitted_image);
+    if visible_end <= visible_start {
+        return None;
+    }
+    Some((
+        (visible_start - image_start) / fitted_image,
+        (visible_end - image_start) / fitted_image,
+        visible_start - cell_start,
+        visible_end - cell_start,
+    ))
+}
+
+fn fit_tile_to_grid(
+    top_left: TextureCoordinate,
+    bottom_right: TextureCoordinate,
+    (image_width, image_height): (f32, f32),
+    (cell_width, cell_height): (f32, f32),
+) -> Option<GridFittedTile> {
+    let (x0, y0) = (top_left.x.into_inner(), top_left.y.into_inner());
+    let (x1, y1) = (bottom_right.x.into_inner(), bottom_right.y.into_inner());
+    if image_width <= 0. || image_height <= 0. || x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+
+    let grid_width = (1.0 / (x1 - x0) + 0.5) as u32 as f32 * cell_width;
+    let grid_height = (1.0 / (y1 - y0) + 0.5) as u32 as f32 * cell_height;
+    let scale = (grid_width / image_width).min(grid_height / image_height);
+
+    let (tex_left, tex_right, left, right) = fit_axis((x0, x1), image_width * scale, cell_width)?;
+    let (tex_top, tex_bottom, top, bottom) = fit_axis((y0, y1), image_height * scale, cell_height)?;
+    Some(GridFittedTile {
+        top_left: TextureCoordinate::new_f32(tex_left, tex_top),
+        bottom_right: TextureCoordinate::new_f32(tex_right, tex_bottom),
+        left,
+        top,
+        right,
+        bottom,
+    })
 }
 
 impl ImageCell {
@@ -138,6 +207,7 @@ impl ImageCell {
         self.padding_bottom.hash(hasher);
         self.image_id.hash(hasher);
         self.placement_id.hash(hasher);
+        self.fit_to_grid.hash(hasher);
     }
 
     pub fn with_z_index(
@@ -163,7 +233,29 @@ impl ImageCell {
             padding_bottom,
             image_id,
             placement_id,
+            fit_to_grid: false,
         }
+    }
+
+    /// Treat the texture coordinates as this cell's position within a grid
+    /// of cells that the image is fit into at render time.
+    pub fn fit_to_grid(mut self) -> Self {
+        self.fit_to_grid = true;
+        self
+    }
+
+    pub fn fits_to_grid(&self) -> bool {
+        self.fit_to_grid
+    }
+
+    /// For a tile that fits to a grid: what this cell draws of an image of
+    /// the given pixel size, or None if the image doesn't reach this cell.
+    pub fn grid_fitted_tile(
+        &self,
+        image_size: (f32, f32),
+        cell_size: (f32, f32),
+    ) -> Option<GridFittedTile> {
+        fit_tile_to_grid(self.top_left, self.bottom_right, image_size, cell_size)
     }
 
     pub fn matches_placement(&self, image_id: u32, placement_id: Option<u32>) -> bool {
@@ -192,6 +284,29 @@ impl ImageCell {
 
     pub fn image_data(&self) -> &Arc<ImageData> {
         &self.data
+    }
+
+    /// Point this cell at new data for its kitty image id, as when the
+    /// client retransmits an image under an id that is already displayed.
+    /// Returns false, leaving the cell untouched, if it shows another image.
+    pub fn replace_data_for_image_id(&mut self, image_id: u32, data: &Arc<ImageData>) -> bool {
+        if self.image_id != Some(image_id) {
+            return false;
+        }
+        self.data = Arc::clone(data);
+        true
+    }
+
+    /// Show a different slice of the image, at a different z-index.
+    pub fn set_tile(
+        &mut self,
+        top_left: TextureCoordinate,
+        bottom_right: TextureCoordinate,
+        z_index: i32,
+    ) {
+        self.top_left = top_left;
+        self.bottom_right = bottom_right;
+        self.z_index = z_index;
     }
 
     /// negative z_index is rendered beneath the text layer.
@@ -619,5 +734,90 @@ impl ImageData {
 
     pub fn hash(&self) -> [u8; 32] {
         self.hash
+    }
+}
+
+#[cfg(test)]
+mod grid_fit_test {
+    use super::*;
+
+    /// What the cell at (col, row) of a cols x rows grid of 10x20 cells draws
+    fn tile(
+        (col, row): (u32, u32),
+        (cols, rows): (u32, u32),
+        image: (f32, f32),
+    ) -> Option<GridFittedTile> {
+        let (cols, rows) = (cols as f32, rows as f32);
+        fit_tile_to_grid(
+            TextureCoordinate::new_f32(col as f32 / cols, row as f32 / rows),
+            TextureCoordinate::new_f32((col + 1) as f32 / cols, (row + 1) as f32 / rows),
+            image,
+            (10., 20.),
+        )
+    }
+
+    #[test]
+    fn image_matching_the_grid_covers_every_cell() {
+        let t = tile((1, 1), (2, 2), (40., 80.)).unwrap();
+        assert_eq!(t.top_left, TextureCoordinate::new_f32(0.5, 0.5));
+        assert_eq!(t.bottom_right, TextureCoordinate::new_f32(1., 1.));
+        assert_eq!((t.left, t.top, t.right, t.bottom), (0., 0., 10., 20.));
+    }
+
+    /// A 40x40 image in a 80x40 grid is centered, 20 pixels from each side.
+    #[test]
+    fn wide_grid_centers_the_image_horizontally() {
+        let grid = (8, 2);
+        let image = (40., 40.);
+        assert_eq!(tile((0, 0), grid, image), None);
+        assert_eq!(tile((1, 0), grid, image), None);
+        assert_eq!(tile((6, 0), grid, image), None);
+
+        let first = tile((2, 0), grid, image).unwrap();
+        assert_eq!(first.left, 0.);
+        assert_eq!(first.top_left.x.into_inner(), 0.);
+        assert_eq!(first.bottom_right.x.into_inner(), 0.25);
+
+        let last = tile((5, 1), grid, image).unwrap();
+        assert_eq!(last.right, 10.);
+        assert_eq!(last.bottom_right, TextureCoordinate::new_f32(1., 1.));
+    }
+
+    /// Degenerate sizes draw nothing rather than reach a NaN.
+    #[test]
+    fn degenerate_sizes_draw_nothing() {
+        let top_left = TextureCoordinate::new_f32(0., 0.);
+        let bottom_right = TextureCoordinate::new_f32(1., 1.);
+        for (image, cell) in [
+            ((0., 10.), (10., 20.)),
+            ((10., 10.), (0., 20.)),
+            ((10., 10.), (10., 0.)),
+        ] {
+            assert_eq!(fit_tile_to_grid(top_left, bottom_right, image, cell), None);
+        }
+    }
+
+    /// A tile kept for a position outside the grid draws nothing.
+    #[test]
+    fn position_outside_the_grid_draws_nothing() {
+        assert_eq!(tile((2, 0), (2, 2), (20., 40.)), None);
+        assert_eq!(tile((0, 3), (2, 2), (20., 40.)), None);
+    }
+
+    /// A 20x5 image in a 20x40 grid already fits the width and is centered
+    /// vertically; a cell only partly covered draws into that part only.
+    #[test]
+    fn tall_grid_centers_the_image_vertically() {
+        let grid = (2, 2);
+        let image = (20., 5.);
+
+        let upper = tile((0, 0), grid, image).unwrap();
+        assert_eq!((upper.top, upper.bottom), (17.5, 20.));
+        assert_eq!(upper.top_left.y.into_inner(), 0.);
+        assert_eq!(upper.bottom_right.y.into_inner(), 0.5);
+
+        let lower = tile((0, 1), grid, image).unwrap();
+        assert_eq!((lower.top, lower.bottom), (0., 2.5));
+        assert_eq!(lower.top_left.y.into_inner(), 0.5);
     }
 }

@@ -620,6 +620,11 @@ pub struct KittyImagePlacement {
     pub placement_id: Option<u32>,
     /// z=...
     pub z_index: Option<i32>,
+    /// U=1 makes this a virtual placement; nothing is displayed
+    /// until the application prints U+10EEEE placeholder characters
+    /// that reference it.
+    /// <https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders>
+    pub unicode_placeholder: bool,
 }
 
 impl KittyImagePlacement {
@@ -640,6 +645,12 @@ impl KittyImagePlacement {
                 _ => return None,
             },
             z_index: geti(keys, "z"),
+            // Kitty reads U as a number and treats any non-zero value as set
+            unicode_placeholder: match get(keys, "U").map(str::parse::<u32>) {
+                None => false,
+                Some(Ok(value)) => value != 0,
+                Some(Err(_)) => return None,
+            },
         })
     }
 
@@ -659,6 +670,10 @@ impl KittyImagePlacement {
         }
 
         set(keys, "z", &self.z_index);
+
+        if self.unicode_placeholder {
+            keys.insert("U", "1".to_string());
+        }
     }
 }
 
@@ -1222,6 +1237,19 @@ mod test {
     #[cfg(not(feature = "std"))]
     use alloc::format;
     use k9::assert_equal as assert_eq;
+
+    #[test]
+    fn kitty_unicode_placeholder_key() {
+        let placeholder = |apc: &str| match KittyImage::parse_apc(apc.as_bytes()) {
+            Some(KittyImage::Display { placement, .. }) => Some(placement.unicode_placeholder),
+            _ => None,
+        };
+        assert_eq!(placeholder("Ga=p,i=1"), Some(false));
+        assert_eq!(placeholder("Ga=p,i=1,U=0"), Some(false));
+        assert_eq!(placeholder("Ga=p,i=1,U=1"), Some(true));
+        assert_eq!(placeholder("Ga=p,i=1,U=2"), Some(true));
+        assert_eq!(placeholder("Ga=p,i=1,U=x"), None);
+    }
 
     #[test]
     fn kitty_payload() {
