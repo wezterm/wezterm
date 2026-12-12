@@ -61,6 +61,7 @@
         system:
         let
           pkgs = (forSys system).pkgs;
+          docs = pkgs.callPackage ./docs.nix { };
           wezterm = pkgs.callPackage ./package.nix {
             flakeInfo = {
               inherit (self) lastModifiedDate;
@@ -81,6 +82,16 @@
         {
           default = wezterm;
           inherit wezterm;
+          make-docs = docs.makeDocs;
+        }
+      );
+
+      apps = forSystems (
+        system: with (forSys system); {
+          make-docs = {
+            type = "app";
+            program = "${repopkgs.make-docs}/bin/make-docs";
+          };
         }
       );
 

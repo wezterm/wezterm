@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - "docs/**"
-      - "ci/build-docs.sh"
+      - "ci/make-docs.sh"
       - "ci/generate-docs.py"
       - "ci/subst-release-info.py"
       - ".github/workflows/pages.yml"
@@ -51,7 +51,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           source $HOME/.cargo/env
-          CARDS=true ./ci/build-docs.sh
+          CARDS=true ./ci/make-docs.sh build --lua-format fix
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

@@ -21,9 +21,18 @@ $ ci/build-docs.sh serve
 ```
 And then click on the URL that it prints out after it has performed the first build.
 
-Any arguments passed to `build-docs.sh` are passed down to the underlying `mkdocs` utility.
+`ci/build-docs.sh` is a symlink to `ci/make-docs.sh`, kept as a shorthand so that `ci/b<TAB>` completes to it.
+
+Arguments after a `--` are passed down to the underlying `mkdocs` utility, e.g. `ci/build-docs.sh serve -- -a 0.0.0.0:9000`.
 
 Look at [mkdocs serve](https://www.mkdocs.org/user-guide/cli/#mkdocs-serve) for more information on additional parameters.
+
+Alternatively, the repository's Nix flake provides the same runner without Docker or a locally installed `gelatyx`:
+
+```console
+$ nix run ./nix#make-docs -- serve  # live-reload on :8000
+$ nix run ./nix#make-docs           # build once into ./gh_pages
+```
 
 ### Operating system specific installation instructions?
 
