@@ -474,7 +474,7 @@ impl ThreadedWriter {
             while let Ok(msg) = receiver.recv() {
                 match msg {
                     WriterMessage::Data(buf) => {
-                        if writer.write(&buf).is_err() {
+                        if writer.write_all(&buf).is_err() {
                             break;
                         }
                     }
@@ -2944,6 +2944,20 @@ mod test {
         (state, flushed_rx)
     }
 
+    /// A `CaptureWriter` that accepts at most 4 bytes per `write` call,
+    /// as a write to a pty may.
+    struct ShortWriter(CaptureWriter);
+
+    impl Write for ShortWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(&buf[..buf.len().min(4)])
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
     #[test]
     fn embedded_terminfo_is_valid() {
         // Initializing the lazy_static database panics if the embedded
@@ -2969,5 +2983,32 @@ mod test {
         let response = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         // 7369746D is hex for "sitm"; 1B5B336D is hex for the SGR italics sequence.
         assert_eq!(response, "\x1bP1+r7369746D=1B5B336D\x1b\\");
+    }
+
+    #[test]
+    fn threaded_writer_completes_short_writes() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let (flushed, flushed_rx) = channel();
+        let writer = Box::new(ShortWriter(CaptureWriter {
+            buffer: Arc::clone(&buffer),
+            flushed,
+        }));
+        let mut state = TerminalState::new(
+            TerminalSize::default(),
+            Arc::new(TestConfig),
+            "WezTerm",
+            "O_o",
+            writer,
+        );
+
+        state.send_paste("hello world").unwrap();
+
+        // Wait for the writer thread to write and flush the paste.
+        flushed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminal did not flush the paste");
+
+        let pasted = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        assert_eq!(pasted, "hello world");
     }
 }
