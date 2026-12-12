@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use termwiz::escape::csi::{DecPrivateMode, DecPrivateModeCode, Device, Mode};
 use termwiz::escape::{Action, CSI};
 use thiserror::*;
+use url::Url;
 use wezterm_term::{Clipboard, ClipboardSelection, DownloadHandler, TerminalSize};
 #[cfg(windows)]
 use windows_sys::Win32::Networking::WinSock::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
@@ -113,6 +114,24 @@ pub struct Mux {
     num_panes_by_workspace: RwLock<HashMap<String, usize>>,
     main_thread_id: std::thread::ThreadId,
     agent: Option<AgentProxy>,
+    last_window_hook: RwLock<Option<LastWindowHook>>,
+}
+
+/// See [`Mux::set_last_window_hook`].
+pub type LastWindowHook = Box<dyn Fn(WindowId) -> bool + Send + Sync>;
+
+/// Convert a `file://` working directory URL into a local path string.
+/// On Windows the file URI can produce a path like `/C:\Users` which is
+/// valid in a file URI, but the leading slash is not liked by the windows
+/// file APIs, so it is stripped off here.
+pub(crate) fn cwd_url_to_path(url: &Url) -> Option<String> {
+    let path = percent_decode_str(url.path()).decode_utf8().ok()?;
+    let bytes = path.as_bytes();
+    if bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' {
+        Some(path[1..].to_owned())
+    } else {
+        Some(path.into_owned())
+    }
 }
 
 const BUFSIZE: usize = 1024 * 1024;
@@ -456,6 +475,7 @@ impl Mux {
             num_panes_by_workspace: RwLock::new(HashMap::new()),
             main_thread_id: std::thread::current().id(),
             agent,
+            last_window_hook: RwLock::new(None),
         }
     }
 
@@ -910,6 +930,7 @@ impl Mux {
         let live_tab_ids: Vec<TabId> = self.tabs.read().keys().cloned().collect();
         let mut dead_windows = vec![];
         let dead_tab_ids: Vec<TabId>;
+        let all_windows_dead: bool;
 
         {
             let mut windows = match self.windows.try_write() {
@@ -927,6 +948,7 @@ impl Mux {
                     dead_windows.push(*window_id);
                 }
             }
+            all_windows_dead = !windows.is_empty() && dead_windows.len() == windows.len();
 
             dead_tab_ids = self
                 .tabs
@@ -941,17 +963,40 @@ impl Mux {
             self.remove_tab_internal(tab_id);
         }
 
+        let mut retained = false;
+        if all_windows_dead {
+            if let Some(hook) = self.last_window_hook.read().as_ref() {
+                if let Some(idx) = dead_windows.iter().position(|&id| hook(id)) {
+                    log::trace!(
+                        "prune_dead_windows: last window hook retained window {}",
+                        dead_windows[idx]
+                    );
+                    dead_windows.remove(idx);
+                    retained = true;
+                }
+            }
+        }
+
         for window_id in dead_windows {
             log::trace!("window {} is dead", window_id);
             self.remove_window_internal(window_id);
         }
 
-        if self.is_empty() {
+        if self.is_empty() && !retained {
             log::trace!("prune_dead_windows: is_empty, send MuxNotification::Empty");
             self.notify(MuxNotification::Empty);
         } else {
             log::trace!("prune_dead_windows: not empty");
         }
+    }
+
+    /// Install (or clear) the hook that is called by `prune_dead_windows`
+    /// when it is about to remove the last remaining window(s).
+    /// Returning `true` keeps that window alive (empty), and the hook
+    /// takes responsibility for repopulating it or calling `kill_window`.
+    /// The hook is called on the main thread with no mux locks held.
+    pub fn set_last_window_hook(&self, hook: Option<LastWindowHook>) {
+        *self.last_window_hook.write() = hook;
     }
 
     pub fn kill_window(&self, window_id: WindowId) {
@@ -1167,29 +1212,11 @@ impl Mux {
         target_domain: DomainId,
         policy: CachePolicy,
     ) -> Option<String> {
-        command_dir.or_else(|| {
-            match pane {
-                Some(pane) if pane.domain_id() == target_domain => pane
-                    .get_current_working_dir(policy)
-                    .and_then(|url| {
-                        percent_decode_str(url.path())
-                            .decode_utf8()
-                            .ok()
-                            .map(|path| path.into_owned())
-                    })
-                    .map(|path| {
-                        // On Windows the file URI can produce a path like:
-                        // `/C:\Users` which is valid in a file URI, but the leading slash
-                        // is not liked by the windows file APIs, so we strip it off here.
-                        let bytes = path.as_bytes();
-                        if bytes.len() > 2 && bytes[0] == b'/' && bytes[2] == b':' {
-                            path[1..].to_owned()
-                        } else {
-                            path
-                        }
-                    }),
-                _ => None,
-            }
+        command_dir.or_else(|| match pane {
+            Some(pane) if pane.domain_id() == target_domain => pane
+                .get_current_working_dir(policy)
+                .and_then(|url| cwd_url_to_path(&url)),
+            _ => None,
         })
     }
 
@@ -1335,17 +1362,21 @@ impl Mux {
             let window = self
                 .get_window_mut(window_id)
                 .ok_or_else(|| anyhow!("window_id {} not found on this server", window_id))?;
-            let tab = window
-                .get_active_tab()
-                .ok_or_else(|| anyhow!("window {} has no tabs", window_id))?;
-            let pane = tab
-                .get_active_pane()
-                .ok_or_else(|| anyhow!("active tab in window {} has no panes", window_id))?;
-            term_config = pane.get_config();
-
-            let size = tab.get_size();
-
-            (window_id, size)
+            match window.get_active_tab() {
+                Some(tab) => {
+                    let pane = tab.get_active_pane().ok_or_else(|| {
+                        anyhow!("active tab in window {} has no panes", window_id)
+                    })?;
+                    term_config = pane.get_config();
+                    (window_id, tab.get_size())
+                }
+                None => {
+                    // An empty window that was kept alive (see
+                    // `set_last_window_hook`) is being repopulated
+                    term_config = None;
+                    (window_id, size)
+                }
+            }
         } else {
             term_config = None;
             window_builder = self.new_empty_window(Some(workspace_for_new_window), window_position);
@@ -1471,5 +1502,191 @@ impl wezterm_term::DownloadHandler for MuxDownloader {
                 data: Arc::new(data),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::tab::test::FakePane;
+    use crate::tab::ClosedPaneContext;
+
+    /// The mux, `Activity` and the promise schedulers are process globals,
+    /// so these tests must not run concurrently with each other.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn size() -> TerminalSize {
+        TerminalSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 600,
+            dpi: 96,
+        }
+    }
+
+    struct Harness {
+        mux: Arc<Mux>,
+        hook_calls: Arc<Mutex<Vec<WindowId>>>,
+        removed_windows: Arc<Mutex<Vec<WindowId>>>,
+        empty_count: Arc<AtomicUsize>,
+        _serial: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Harness {
+        fn new(hook_accepts: bool) -> Self {
+            let serial = SERIAL.lock().unwrap_or_else(|err| err.into_inner());
+            // Work deferred to the main thread (deferred pane removal, the
+            // prune after an Activity drops) is discarded; the tests drive
+            // pruning explicitly.
+            promise::spawn::set_schedulers(Box::new(|_| {}), Box::new(|_| {}));
+
+            let mux = Arc::new(Mux::new(None));
+            Mux::set_mux(&mux);
+
+            let hook_calls = Arc::new(Mutex::new(vec![]));
+            let calls = Arc::clone(&hook_calls);
+            mux.set_last_window_hook(Some(Box::new(move |window_id| {
+                calls.lock().push(window_id);
+                hook_accepts
+            })));
+
+            let removed_windows = Arc::new(Mutex::new(vec![]));
+            let empty_count = Arc::new(AtomicUsize::new(0));
+            let removed = Arc::clone(&removed_windows);
+            let empty = Arc::clone(&empty_count);
+            mux.subscribe(move |n| {
+                match n {
+                    MuxNotification::WindowRemoved(id) => removed.lock().push(id),
+                    MuxNotification::Empty => {
+                        empty.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+                true
+            });
+
+            Self {
+                mux,
+                hook_calls,
+                removed_windows,
+                empty_count,
+                _serial: serial,
+            }
+        }
+
+        fn add_window_with_pane(
+            &self,
+            pane_id: PaneId,
+            domain_id: DomainId,
+            cwd: Option<&str>,
+        ) -> (WindowId, Arc<Tab>, Arc<dyn Pane>) {
+            let window_id = *self.mux.new_empty_window(None, None);
+            let pane = FakePane::with_context(
+                pane_id,
+                size(),
+                domain_id,
+                cwd.map(|cwd| Url::parse(cwd).unwrap()),
+            );
+            let tab = Arc::new(Tab::new(&size()));
+            tab.assign_pane(&pane);
+            self.mux.add_tab_and_active_pane(&tab).unwrap();
+            self.mux.add_tab_to_window(&tab, window_id).unwrap();
+            (window_id, tab, pane)
+        }
+
+        fn hook_calls(&self) -> Vec<WindowId> {
+            self.hook_calls.lock().clone()
+        }
+
+        fn removed_windows(&self) -> Vec<WindowId> {
+            self.removed_windows.lock().clone()
+        }
+
+        fn empty_count(&self) -> usize {
+            self.empty_count.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            Mux::shutdown();
+        }
+    }
+
+    #[test]
+    fn last_window_hook_keeps_window_on_remove_tab() {
+        let h = Harness::new(true);
+        let (window_id, tab, _pane) = h.add_window_with_pane(9001, 7, Some("file:///tmp/a%20b"));
+
+        h.mux.remove_tab(tab.tab_id());
+
+        assert_eq!(h.hook_calls(), vec![window_id]);
+        let window = h.mux.get_window(window_id).expect("window to be retained");
+        assert!(window.is_empty());
+        assert_eq!(
+            window.last_closed_pane(),
+            Some(&ClosedPaneContext {
+                domain_id: 7,
+                cwd: Some("/tmp/a b".to_string()),
+            })
+        );
+        drop(window);
+        assert!(h.removed_windows().is_empty());
+        assert_eq!(h.empty_count(), 0);
+    }
+
+    #[test]
+    fn last_window_hook_declined_removes_window() {
+        let h = Harness::new(false);
+        let (window_id, tab, _pane) = h.add_window_with_pane(9002, 7, None);
+
+        h.mux.remove_tab(tab.tab_id());
+
+        assert_eq!(h.hook_calls(), vec![window_id]);
+        assert!(h.mux.get_window(window_id).is_none());
+        assert_eq!(h.removed_windows(), vec![window_id]);
+        assert_eq!(h.empty_count(), 1);
+    }
+
+    #[test]
+    fn last_window_hook_runs_before_dead_pane_leaves_mux() {
+        let h = Harness::new(true);
+        let (window_id, _tab, pane) = h.add_window_with_pane(9003, 3, Some("file:///home/me"));
+
+        // The process exited: the pane is dead, but is only removed from
+        // the mux's pane map by a later main-thread task, so the mux is not
+        // yet `is_empty()` when the window loses its last tab.
+        pane.kill();
+        h.mux.prune_dead_windows();
+
+        assert!(h.mux.get_pane(pane.pane_id()).is_some());
+        assert_eq!(h.hook_calls(), vec![window_id]);
+        let window = h.mux.get_window(window_id).expect("window to be retained");
+        assert!(window.is_empty());
+        assert_eq!(
+            window.last_closed_pane(),
+            Some(&ClosedPaneContext {
+                domain_id: 3,
+                cwd: Some("/home/me".to_string()),
+            })
+        );
+        drop(window);
+        assert!(h.removed_windows().is_empty());
+    }
+
+    #[test]
+    fn last_window_hook_not_called_while_other_windows_have_tabs() {
+        let h = Harness::new(true);
+        let (closing_window, tab, _pane) = h.add_window_with_pane(9004, 1, None);
+        let (other_window, _other_tab, _other_pane) = h.add_window_with_pane(9005, 1, None);
+
+        h.mux.remove_tab(tab.tab_id());
+
+        assert!(h.hook_calls().is_empty());
+        assert!(h.mux.get_window(closing_window).is_none());
+        assert!(h.mux.get_window(other_window).is_some());
+        assert_eq!(h.removed_windows(), vec![closing_window]);
+        assert_eq!(h.empty_count(), 0);
     }
 }

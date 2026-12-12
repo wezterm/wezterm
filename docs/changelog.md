@@ -172,6 +172,10 @@ As features stabilize some brief notes about them will accumulate here.
   search matching. Thanks to @mrdziuban! #7385
 * The line editor used by prompt overlays and the debug overlay now supports
   `CTRL-u` to kill back to the start of the line. Thanks to @bew! #8013
+* [last_tab_close_behavior](config/lua/config/last_tab_close_behavior.md)
+  option to keep the window open with a fresh tab when its last tab goes
+  away, instead of closing it. Where that tab is spawned is controlled by
+  [last_tab_close_spawn_domain](config/lua/config/last_tab_close_spawn_domain.md).
 
 #### Fixed
 * Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the

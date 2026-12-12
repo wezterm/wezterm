@@ -46,6 +46,24 @@ struct TabInner {
     zoomed: Option<Arc<dyn Pane>>,
     title: String,
     recency: Recency,
+    last_pane_context: Option<ClosedPaneContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedPaneContext {
+    pub domain_id: DomainId,
+    pub cwd: Option<String>,
+}
+
+impl ClosedPaneContext {
+    fn from_pane(pane: &Arc<dyn Pane>) -> Self {
+        Self {
+            domain_id: pane.domain_id(),
+            cwd: pane
+                .get_current_working_dir(CachePolicy::AllowStale)
+                .and_then(|url| crate::cwd_url_to_path(&url)),
+        }
+    }
 }
 
 /// A Tab is a container of Panes
@@ -693,6 +711,14 @@ impl Tab {
         self.inner.lock().get_active_pane()
     }
 
+    pub fn closing_pane_context(&self) -> Option<ClosedPaneContext> {
+        let mut inner = self.inner.lock();
+        match inner.get_active_pane() {
+            Some(pane) => Some(ClosedPaneContext::from_pane(&pane)),
+            None => inner.last_pane_context.clone(),
+        }
+    }
+
     #[allow(unused)]
     pub fn get_active_idx(&self) -> usize {
         self.inner.lock().get_active_idx()
@@ -764,6 +790,7 @@ impl TabInner {
             zoomed: None,
             title: String::new(),
             recency: Recency::default(),
+            last_pane_context: None,
         }
     }
 
@@ -1692,6 +1719,20 @@ impl TabInner {
             // If panes earlier than the active pane were closed, then we
             // need to shift the active pane down
             let active_idx = self.active;
+
+            if !dead_panes.is_empty() && matches!(self.pane, Some(Tree::Empty)) {
+                let active = zoomed_pane
+                    .and_then(|id| dead_panes.iter().find(|p| p.pane_id() == id))
+                    .or_else(|| {
+                        removed_indices
+                            .iter()
+                            .position(|&idx| idx == active_idx)
+                            .and_then(|pos| dead_panes.get(pos))
+                    })
+                    .or_else(|| dead_panes.first());
+                self.last_pane_context = active.map(ClosedPaneContext::from_pane);
+            }
+
             removed_indices.retain(|&idx| idx <= active_idx);
             self.active = active_idx.saturating_sub(removed_indices.len());
         }
@@ -2196,27 +2237,45 @@ impl Into<String> for SerdeUrl {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
     use crate::renderable::*;
     use parking_lot::{MappedMutexGuard, Mutex};
     use rangeset::RangeSet;
     use std::ops::Range;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use termwiz::surface::SequenceNo;
     use url::Url;
     use wezterm_term::color::ColorPalette;
     use wezterm_term::{KeyCode, KeyModifiers, Line, MouseEvent, StableRowIndex};
 
-    struct FakePane {
+    pub(crate) struct FakePane {
         id: PaneId,
         size: Mutex<TerminalSize>,
+        domain_id: DomainId,
+        cwd: Option<Url>,
+        dead: AtomicBool,
     }
 
     impl FakePane {
-        fn new(id: PaneId, size: TerminalSize) -> Arc<dyn Pane> {
+        pub(crate) fn new(id: PaneId, size: TerminalSize) -> Arc<dyn Pane> {
+            Self::with_context(id, size, 1, None)
+        }
+
+        /// A pane in the given domain, reporting `cwd` as its working
+        /// directory. `kill()` marks it dead.
+        pub(crate) fn with_context(
+            id: PaneId,
+            size: TerminalSize,
+            domain_id: DomainId,
+            cwd: Option<Url>,
+        ) -> Arc<dyn Pane> {
             Arc::new(Self {
                 id,
                 size: Mutex::new(size),
+                domain_id,
+                cwd,
+                dead: AtomicBool::new(false),
             })
         }
     }
@@ -2297,13 +2356,16 @@ mod test {
             unimplemented!()
         }
         fn is_dead(&self) -> bool {
-            false
+            self.dead.load(Ordering::SeqCst)
+        }
+        fn kill(&self) {
+            self.dead.store(true, Ordering::SeqCst);
         }
         fn palette(&self) -> ColorPalette {
             unimplemented!()
         }
         fn domain_id(&self) -> DomainId {
-            1
+            self.domain_id
         }
         fn is_mouse_grabbed(&self) -> bool {
             false
@@ -2312,7 +2374,7 @@ mod test {
             false
         }
         fn get_current_working_dir(&self, _policy: CachePolicy) -> Option<Url> {
-            None
+            self.cwd.clone()
         }
     }
 
