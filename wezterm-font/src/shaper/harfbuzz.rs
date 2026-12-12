@@ -241,8 +241,8 @@ impl HarfbuzzShaper {
         let mut no_more_fallbacks = false;
 
         loop {
-            match self.load_fallback(font_idx, dpi).context("load_fallback")? {
-                Some(mut pair) => {
+            match self.load_fallback(font_idx, dpi).context("load_fallback") {
+                Ok(Some(mut pair)) => {
                     if let Some(p) = presentation {
                         if pair.presentation != p {
                             log::trace!(
@@ -297,7 +297,7 @@ impl HarfbuzzShaper {
                     );
                     break;
                 }
-                None => {
+                Ok(None) => {
                     for c in s.chars() {
                         no_glyphs.push(c);
                     }
@@ -336,6 +336,27 @@ impl HarfbuzzShaper {
                     no_more_fallbacks = true;
                     font_idx = 0;
                     continue;
+                }
+                Err(e) => {
+                    if font_idx > 0 {
+                        // A fallback candidate failed to load (eg: an
+                        // ACL-protected font file that this process cannot
+                        // open).  Log a warning and move on to the next
+                        // fallback instead of aborting the whole shaping
+                        // pass with a panic.
+                        // <https://github.com/wezterm/wezterm/issues/7963>
+                        log::warn!(
+                            "load_fallback: font_idx={} failed to load; "
+                            "trying next: {e:#?}",
+                            font_idx
+                        );
+                        font_idx += 1;
+                        continue;
+                    }
+                    // The base font (idx 0) failed to load; there is
+                    // nothing to fall back to, so surface the error to the
+                    // caller.
+                    return Err(e);
                 }
             }
         }
