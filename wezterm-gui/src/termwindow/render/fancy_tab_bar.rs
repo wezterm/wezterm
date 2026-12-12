@@ -365,13 +365,16 @@ impl crate::TermWindow {
         let num_tabs: f32 = items
             .iter()
             .map(|item| match item.item {
-                TabBarItem::NewTabButton | TabBarItem::Tab { .. } => 1.,
+                TabBarItem::Tab { .. } => 1.,
                 _ => 0.,
             })
             .sum();
-        let max_tab_width = ((self.dimensions.pixel_width as f32 / num_tabs)
-            - (1.5 * metrics.cell_size.width as f32))
-            .max(0.);
+        // Reserve a fixed amount of space for the new-tab button and the bar
+        // padding, then split the rest evenly among the tabs.
+        let max_tab_width = ((self.dimensions.pixel_width as f32
+            - 4. * metrics.cell_size.width as f32)
+            / num_tabs.max(1.))
+        .max(0.);
 
         // Reserve space for the native titlebar buttons
         if self
