@@ -114,6 +114,10 @@
 
                 nightly.latest.rustfmt
                 nightly.latest.rust-analyzer
+
+                # Python linters for the CI scripts
+                pkgs.pyrefly
+                pkgs.ruff
               ])
               ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 # For local flatpak builds
