@@ -49,6 +49,10 @@ change. Closing that tab never renames another one. An existing tab-wide
 overlay or modal is left intact. With the tab bar hidden, a compact editor is
 shown at the top of the window.
 
+On X11 servers without detectable auto-repeat, holding Enter after saving
+can send repeated Enter presses to the terminal. Tap Enter to save on
+those servers.
+
 There is no default key binding for `RenameTab`. For example, to opt into
 <kbd>F2</kbd>:
 

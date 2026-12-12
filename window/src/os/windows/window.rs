@@ -2176,9 +2176,19 @@ unsafe fn ime_composition(
                 raw: None,
                 win32_uni_char: None,
             };
+            // An IME can commit one clause and start the next in the same
+            // message. Keep the destination alive while delivering the result.
+            let status = if lparam & GCS_COMPSTR != 0 {
+                match imc.get_str(GCS_COMPSTR) {
+                    Ok(rest) if !rest.is_empty() => DeadKeyStatus::Composing(rest),
+                    _ => DeadKeyStatus::None,
+                }
+            } else {
+                DeadKeyStatus::None
+            };
             inner
                 .events
-                .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::None));
+                .dispatch(WindowEvent::AdviseDeadKeyStatus(status));
             inner.events.dispatch(WindowEvent::KeyEvent(key));
 
             return Some(1);
@@ -2645,6 +2655,7 @@ unsafe fn key(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<L
         },
         phys_code,
         raw_code: wparam as _,
+        is_repeat: (!releasing).then_some(was_down),
         scan_code: scan_code as _,
         leds,
         modifiers,

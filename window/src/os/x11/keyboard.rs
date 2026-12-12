@@ -292,6 +292,7 @@ impl KeyboardWithFallback {
             },
             phys_code,
             raw_code: xcode.into(),
+            is_repeat: None,
             modifiers: raw_modifiers,
             leds,
             repeat_count: 1,

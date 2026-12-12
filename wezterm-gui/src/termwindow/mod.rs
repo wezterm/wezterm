@@ -538,8 +538,6 @@ impl TermWindow {
         if self.focused.is_none() {
             self.last_mouse_click = None;
             self.last_tab_press = None;
-            #[cfg(target_os = "macos")]
-            self.modal_keys_down.clear();
             if let Some(modal) = self.get_modal() {
                 modal.focus_lost(self);
             }

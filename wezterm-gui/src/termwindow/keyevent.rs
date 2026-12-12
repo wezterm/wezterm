@@ -216,8 +216,14 @@ fn suppress_modal_key(
     keys_down: &mut std::collections::HashSet<u32>,
     raw_code: u32,
     key_is_down: bool,
+    repeat: Option<bool>,
 ) -> bool {
-    if key_is_down {
+    if key_is_down && repeat == Some(false) {
+        // A new press proves we missed the release (e.g. while Command
+        // was down on macOS). Do not swallow the new press.
+        keys_down.remove(&raw_code);
+        false
+    } else if key_is_down {
         keys_down.contains(&raw_code)
     } else {
         keys_down.remove(&raw_code)
@@ -263,14 +269,25 @@ mod editor_key_tests {
     }
 
     #[test]
+    fn rename_new_press_recovers_after_a_missing_release() {
+        let mut keys = std::collections::HashSet::new();
+        update_modal_keys(&mut keys, 9, true, true);
+        assert!(suppress_modal_key(&mut keys, 9, true, Some(true)));
+        assert!(!suppress_modal_key(&mut keys, 9, true, Some(false)));
+        assert!(keys.is_empty());
+        assert!(!suppress_modal_key(&mut keys, 9, true, Some(true)));
+        assert!(!suppress_modal_key(&mut keys, 9, false, None));
+    }
+
+    #[test]
     fn rename_focus_return_preserves_only_keys_still_held() {
         let mut keys = [13, 65].iter().copied().collect();
         retain_held_keys(&mut keys, |code| code == 13);
         // Enter is repeating. A was released elsewhere and is a new press.
-        assert!(suppress_modal_key(&mut keys, 13, true));
-        assert!(!suppress_modal_key(&mut keys, 65, true));
-        assert!(suppress_modal_key(&mut keys, 13, false));
-        assert!(!suppress_modal_key(&mut keys, 13, true));
+        assert!(suppress_modal_key(&mut keys, 13, true, None));
+        assert!(!suppress_modal_key(&mut keys, 65, true, None));
+        assert!(suppress_modal_key(&mut keys, 13, false, None));
+        assert!(!suppress_modal_key(&mut keys, 13, true, None));
     }
 
     #[test]
@@ -278,28 +295,28 @@ mod editor_key_tests {
         // Holding Enter to save must not execute shell input on the next
         // auto-repeat. The same applies to a typed key held during click-away.
         let mut keys_down = [13, 65].iter().copied().collect();
-        assert!(suppress_modal_key(&mut keys_down, 13, true));
-        assert!(suppress_modal_key(&mut keys_down, 13, true));
-        assert!(suppress_modal_key(&mut keys_down, 65, true));
-        assert!(!suppress_modal_key(&mut keys_down, 66, true));
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(suppress_modal_key(&mut keys_down, 65, true, None));
+        assert!(!suppress_modal_key(&mut keys_down, 66, true, None));
     }
 
     #[test]
     fn rename_captured_keys_become_available_after_release() {
         let mut keys_down = [13].iter().copied().collect();
-        assert!(suppress_modal_key(&mut keys_down, 13, false));
+        assert!(suppress_modal_key(&mut keys_down, 13, false, None));
         // A fresh Enter after release belongs to the terminal again.
-        assert!(!suppress_modal_key(&mut keys_down, 13, true));
-        assert!(!suppress_modal_key(&mut keys_down, 13, false));
+        assert!(!suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(!suppress_modal_key(&mut keys_down, 13, false, None));
     }
 
     #[test]
     fn rename_raw_release_clears_a_key_without_a_cooked_release() {
         let mut keys_down = std::collections::HashSet::new();
         update_modal_keys(&mut keys_down, 65, true, true);
-        assert!(suppress_modal_key(&mut keys_down, 65, true));
+        assert!(suppress_modal_key(&mut keys_down, 65, true, None));
         update_modal_keys(&mut keys_down, 65, false, true);
-        assert!(!suppress_modal_key(&mut keys_down, 65, true));
+        assert!(!suppress_modal_key(&mut keys_down, 65, true, None));
     }
 
     #[test]
@@ -307,9 +324,9 @@ mod editor_key_tests {
         let mut keys_down = std::collections::HashSet::new();
         // AppKit omits keyUp for the non-modifier key in a Command shortcut.
         update_modal_keys(&mut keys_down, 9, true, false);
-        assert!(!suppress_modal_key(&mut keys_down, 9, true));
+        assert!(!suppress_modal_key(&mut keys_down, 9, true, None));
         update_modal_keys(&mut keys_down, 13, true, true);
-        assert!(suppress_modal_key(&mut keys_down, 13, true));
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
     }
 
     #[test]
@@ -605,6 +622,12 @@ impl super::TermWindow {
     }
 
     pub fn raw_key_event_impl(&mut self, key: RawKeyEvent, context: &dyn WindowOps) {
+        let modifier_and_leds = (key.modifiers, key.leds);
+        if self.current_modifier_and_leds != modifier_and_leds {
+            self.current_modifier_and_leds = modifier_and_leds;
+            self.schedule_next_status_update();
+        }
+
         if self
             .get_modal()
             .map_or(false, |modal| modal.captures_keyboard())
@@ -624,7 +647,12 @@ impl super::TermWindow {
             // here would suppress the subsequent character or IME event.
             return;
         }
-        if suppress_modal_key(&mut self.modal_keys_down, key.raw_code, key.key_is_down) {
+        if suppress_modal_key(
+            &mut self.modal_keys_down,
+            key.raw_code,
+            key.key_is_down,
+            key.is_repeat,
+        ) {
             key.set_handled();
             return;
         }
@@ -650,12 +678,6 @@ impl super::TermWindow {
                 key,
                 if leader_active { "LEADER" } else { "" }
             );
-        }
-
-        let modifier_and_leds = (key.modifiers, key.leds);
-        if self.current_modifier_and_leds != modifier_and_leds {
-            self.current_modifier_and_leds = modifier_and_leds;
-            self.schedule_next_status_update();
         }
 
         let pane = match self.get_active_pane_or_overlay() {
@@ -816,6 +838,7 @@ impl super::TermWindow {
                     &mut self.modal_keys_down,
                     raw.raw_code,
                     window_key.key_is_down,
+                    raw.is_repeat,
                 )
             {
                 return;
