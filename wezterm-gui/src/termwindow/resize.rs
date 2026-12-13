@@ -449,16 +449,16 @@ impl super::TermWindow {
     pub fn decrease_font_size_by(&mut self, dimension: Dimension) {
         let scale = match dimension {
             Dimension::Points(point) => {
-                let curr_font_size = self.config.font_size * self.fonts.get_font_scale();
-                let new_font_size = curr_font_size - point as f64;
-                new_font_size / self.config.font_size
+                let curr_font_size_pt = self.config.font_size * self.fonts.get_font_scale();
+                let new_font_size_pt = curr_font_size_pt - point as f64;
+                new_font_size_pt / self.config.font_size
             }
             Dimension::Pixels(pixels) => {
-                let font_size = self.config.font_size * self.fonts.get_font_scale();
-                let dpi = self.dimensions.dpi as f64;
+                let font_size_pt = self.config.font_size * self.fonts.get_font_scale();
+                let dpi = self.fonts.get_dpi() as f64;
 
                 let config_font_size_px = self.config.font_size * dpi / 72.0;
-                let font_size_px = font_size * dpi / 72.0;
+                let font_size_px = font_size_pt * dpi / 72.0;
                 let new_pixel_size = font_size_px - pixels as f64;
 
                 new_pixel_size / config_font_size_px
@@ -477,16 +477,16 @@ impl super::TermWindow {
     pub fn increase_font_size_by(&mut self, dimension: Dimension) {
         let scale = match dimension {
             Dimension::Points(point) => {
-                let current_font_size = self.config.font_size * self.fonts.get_font_scale();
-                let new_font_size = current_font_size + point as f64;
-                new_font_size / self.config.font_size
+                let current_font_size_pt = self.config.font_size * self.fonts.get_font_scale();
+                let new_font_size_pt = current_font_size_pt + point as f64;
+                new_font_size_pt / self.config.font_size
             }
             Dimension::Pixels(pixels) => {
-                let font_size = self.config.font_size * self.fonts.get_font_scale();
-                let dpi = self.dimensions.dpi as f64;
+                let font_size_pt = self.config.font_size * self.fonts.get_font_scale();
+                let dpi = self.fonts.get_dpi() as f64;
 
                 let config_font_size_px = self.config.font_size * dpi / 72.0;
-                let font_size_px = font_size * dpi / 72.0;
+                let font_size_px = font_size_pt * dpi / 72.0;
                 let new_pixel_size = font_size_px + pixels as f64;
 
                 new_pixel_size / config_font_size_px
