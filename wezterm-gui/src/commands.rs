@@ -902,7 +902,7 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             icon: Some("cod_multiple_windows"),
         },
         DecreaseFontSize => CommandDef {
-            brief: "Decrease font size".into(),
+            brief: "Decrease font size by 10%".into(),
             doc: "Scales the font size smaller by 10%".into(),
             keys: vec![
                 (Modifiers::SUPER, "-".into()),
@@ -921,7 +921,7 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             icon: Some("md_format_size"),
         },
         IncreaseFontSize => CommandDef {
-            brief: "Increase font size".into(),
+            brief: "Increase font size by 10%".into(),
             doc: "Scales the font size larger by 10%".into(),
             keys: vec![
                 (Modifiers::SUPER, "=".into()),
