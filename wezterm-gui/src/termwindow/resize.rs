@@ -14,9 +14,7 @@ pub struct RowsAndCols {
 }
 
 #[derive(Debug)]
-pub enum ScaleChange {
-    Absolute(f64),
-}
+pub struct ScaleChange(f64);
 
 impl super::TermWindow {
     pub fn resize(
@@ -72,7 +70,7 @@ impl super::TermWindow {
     pub fn apply_pending_scale_changes(&mut self) {
         while self.resizes_pending == 0 {
             match self.pending_scale_changes.pop_front() {
-                Some(ScaleChange::Absolute(change)) => {
+                Some(ScaleChange(change)) => {
                     if let Some(window) = self.window.as_ref().map(|w| w.clone()) {
                         self.adjust_font_scale(change, &window);
                     }
@@ -472,8 +470,7 @@ impl super::TermWindow {
             }
         };
 
-        self.pending_scale_changes
-            .push_back(ScaleChange::Absolute(scale));
+        self.pending_scale_changes.push_back(ScaleChange(scale));
         self.apply_pending_scale_changes();
     }
 
@@ -501,14 +498,12 @@ impl super::TermWindow {
             }
         };
 
-        self.pending_scale_changes
-            .push_back(ScaleChange::Absolute(scale));
+        self.pending_scale_changes.push_back(ScaleChange(scale));
         self.apply_pending_scale_changes();
     }
 
     pub fn reset_font_size(&mut self) {
-        self.pending_scale_changes
-            .push_back(ScaleChange::Absolute(1.0));
+        self.pending_scale_changes.push_back(ScaleChange(1.0));
         self.apply_pending_scale_changes();
     }
 
