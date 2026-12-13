@@ -463,9 +463,9 @@ impl super::TermWindow {
 
                 new_pixel_size / config_font_size_px
             }
+            // NOTE(nfejzic): one cell height is 100% of the current font size That means that a
+            // change by cell size is equivalent to a change by percentage.
             Dimension::Percent(decrement) | Dimension::Cells(decrement) => {
-                // NOTE(nfejzic): one cell is as high as current font size. So cell size decrease of
-                // 1 is double the font size, which is increase of 100% -> same as percent
                 self.fonts.get_font_scale() - self.fonts.get_font_scale() * decrement as f64
             }
         };
@@ -491,9 +491,9 @@ impl super::TermWindow {
 
                 new_pixel_size / config_font_size_px
             }
+            // NOTE(nfejzic): one cell height is 100% of the current font size That means that a
+            // change by cell size is equivalent to a change by percentage.
             Dimension::Percent(increase) | Dimension::Cells(increase) => {
-                // NOTE(nfejzic): one cell is as high as current font size. So cell size incrase of
-                // 1 is double the font size, which is increase of 100% -> same as percent
                 self.fonts.get_font_scale() + self.fonts.get_font_scale() * increase as f64
             }
         };
