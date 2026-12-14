@@ -424,6 +424,10 @@ pub struct TermWindow {
 
     /// The URL over which we are currently hovering
     current_highlight: Option<Arc<Hyperlink>>,
+    /// Implicit hyperlinks on adjacent lines that continue
+    /// `current_highlight` across a hard line wrap; highlighted together
+    /// with it when `highlight_hard_wrapped_hyperlinks` is enabled.
+    current_highlight_continuations: Vec<Arc<Hyperlink>>,
 
     quad_generation: usize,
     shape_generation: usize,
@@ -731,6 +735,7 @@ impl TermWindow {
             current_mouse_capture: None,
             last_mouse_click: None,
             current_highlight: None,
+            current_highlight_continuations: vec![],
             quad_generation: 0,
             shape_generation: 0,
             shape_cache: RefCell::new(LfuCache::new(
@@ -1343,6 +1348,7 @@ impl TermWindow {
 
                 self.clear_all_overlays();
                 self.current_highlight.take();
+                self.current_highlight_continuations.clear();
                 self.invalidate_fancy_tab_bar();
                 self.invalidate_modal();
 

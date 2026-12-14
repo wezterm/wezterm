@@ -780,7 +780,11 @@ impl crate::TermWindow {
                 let style = self.fonts.match_style(params.config, attrs);
                 let hyperlink = attrs.hyperlink();
                 let is_highlited_hyperlink =
-                    same_hyperlink(hyperlink, self.current_highlight.as_ref());
+                    same_hyperlink(hyperlink, self.current_highlight.as_ref())
+                        || self
+                            .current_highlight_continuations
+                            .iter()
+                            .any(|link| same_hyperlink(hyperlink, Some(link)));
                 if hyperlink.is_some() {
                     invalidate_on_hover_change = true;
                 }
