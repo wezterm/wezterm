@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- The ABI list comes from companion.abis in gradle.properties, which
+         lint can't evaluate; it includes x86_64 by default. -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+</lint>

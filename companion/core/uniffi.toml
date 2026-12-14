@@ -1,0 +1,3 @@
+[bindings.kotlin]
+package_name = "wezterm.companion.core"
+cdylib_name = "wezterm_companion_core"

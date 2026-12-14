@@ -1,0 +1,101 @@
+//! SSH key and certificate helpers for the settings screen.
+
+use crate::types::{CertificateInfo, CompanionError, GeneratedKey, KeyInfo};
+use ssh_key::rand_core::OsRng;
+use ssh_key::{Algorithm, Certificate, HashAlg, LineEnding, PrivateKey, PublicKey};
+
+fn invalid(message: impl std::fmt::Display) -> CompanionError {
+    CompanionError::InvalidKey {
+        message: message.to_string(),
+    }
+}
+
+/// Generates a new Ed25519 key pair.
+pub fn generate_ed25519(comment: &str) -> Result<GeneratedKey, CompanionError> {
+    let mut key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).map_err(invalid)?;
+    key.set_comment(comment);
+    let private_key = key.to_openssh(LineEnding::LF).map_err(invalid)?.to_string();
+    let public = key.public_key();
+    Ok(GeneratedKey {
+        private_key,
+        public_key: public.to_openssh().map_err(invalid)?,
+        fingerprint: public.fingerprint(HashAlg::Sha256).to_string(),
+    })
+}
+
+/// Describes a private key, decrypting it with `passphrase` if needed in
+/// order to validate that the passphrase is correct.
+pub fn inspect_private_key(
+    private_key: &str,
+    passphrase: Option<&str>,
+) -> Result<KeyInfo, CompanionError> {
+    let key = PrivateKey::from_openssh(private_key.trim()).map_err(|err| {
+        invalid(format!(
+            "Not an OpenSSH private key ({err}). Convert PEM keys with \
+             `ssh-keygen -p -f KEYFILE` first."
+        ))
+    })?;
+    let encrypted = key.is_encrypted();
+    if encrypted {
+        match passphrase {
+            Some(pass) if !pass.is_empty() => {
+                key.decrypt(pass)
+                    .map_err(|_| invalid("The passphrase does not decrypt this key"))?;
+            }
+            _ => return Err(invalid("This key is encrypted; enter its passphrase")),
+        }
+    }
+    let public: &PublicKey = &key.public_key().clone();
+    Ok(KeyInfo {
+        public_key: public.to_openssh().map_err(invalid)?,
+        fingerprint: public.fingerprint(HashAlg::Sha256).to_string(),
+        algorithm: key.algorithm().to_string(),
+        encrypted,
+    })
+}
+
+/// Describes an OpenSSH certificate.
+pub fn inspect_certificate(certificate: &str) -> Result<CertificateInfo, CompanionError> {
+    let cert = Certificate::from_openssh(certificate.trim())
+        .map_err(|err| invalid(format!("Not an OpenSSH certificate: {err}")))?;
+    Ok(CertificateInfo {
+        key_id: cert.key_id().to_string(),
+        principals: cert.valid_principals().to_vec(),
+        valid_after_secs: cert.valid_after(),
+        valid_before_secs: cert.valid_before(),
+        ca_fingerprint: cert
+            .signature_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string(),
+        public_key_fingerprint: PublicKey::from(cert.public_key().clone())
+            .fingerprint(HashAlg::Sha256)
+            .to_string(),
+    })
+}
+
+/// Checks that `certificate` certifies the public half of `private_key`.
+pub fn certificate_matches_key(
+    private_key: &str,
+    certificate: &str,
+) -> Result<bool, CompanionError> {
+    let key = PrivateKey::from_openssh(private_key.trim()).map_err(invalid)?;
+    let cert = Certificate::from_openssh(certificate.trim()).map_err(invalid)?;
+    Ok(cert.public_key() == key.public_key().key_data())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn generate_and_inspect() {
+        let key = generate_ed25519("phone").unwrap();
+        assert!(key.public_key.starts_with("ssh-ed25519 "));
+        assert!(key.public_key.ends_with(" phone"));
+        let info = inspect_private_key(&key.private_key, None).unwrap();
+        assert_eq!(info.public_key, key.public_key);
+        assert_eq!(info.fingerprint, key.fingerprint);
+        assert!(!info.encrypted);
+        assert!(inspect_private_key("garbage", None).is_err());
+    }
+}

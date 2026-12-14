@@ -33,9 +33,18 @@ impl crate::sessioninner::SessionInner {
         hostname: &str,
         port: u16,
     ) -> anyhow::Result<()> {
-        let key = sess
-            .get_server_public_key()?
-            .get_public_key_hash_hexa(libssh_rs::PublicKeyHashType::Sha256)?;
+        // Same format as `ssh-keygen -l` and OpenSSH's own prompt, so
+        // that the user can compare it with the host's key
+        let key = {
+            use base64::Engine;
+            let hash = sess
+                .get_server_public_key()?
+                .get_public_key_hash(libssh_rs::PublicKeyHashType::Sha256)?;
+            format!(
+                "SHA256:{}",
+                base64::engine::general_purpose::STANDARD_NO_PAD.encode(hash)
+            )
+        };
 
         match sess.is_known_server()? {
             libssh_rs::KnownHosts::Ok => Ok(()),

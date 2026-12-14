@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Prompt chevron -->
+    <path
+        android:pathData="M35,41 L48,54 L35,67"
+        android:strokeWidth="7"
+        android:strokeColor="#FFE6E9F5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <!-- Cursor -->
+    <path
+        android:pathData="M55,67 L73,67"
+        android:strokeWidth="7"
+        android:strokeColor="#FF7AA2F7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Needs-you dot -->
+    <path
+        android:fillColor="#FFFFB454"
+        android:pathData="M76,38m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+</vector>

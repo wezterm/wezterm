@@ -398,9 +398,23 @@ impl SessionInner {
                 .with_context(|| format!("binding to {bind_addr:?}"))?;
         }
 
-        sock.connect(&addr.into())
-            .with_context(|| format!("Connecting to {hostname}:{port} ({addr:?})"))?;
+        match self.connect_timeout() {
+            Some(timeout) => sock.connect_timeout(&addr.into(), timeout),
+            None => sock.connect(&addr.into()),
+        }
+        .with_context(|| format!("Connecting to {hostname}:{port} ({addr:?})"))?;
         Ok((sock, None))
+    }
+
+    /// Returns the `ConnectTimeout` from the config, if it is set to
+    /// a positive number of seconds.
+    fn connect_timeout(&self) -> Option<std::time::Duration> {
+        let seconds: u64 = self.config.get("connecttimeout")?.parse().ok()?;
+        if seconds == 0 {
+            None
+        } else {
+            Some(std::time::Duration::from_secs(seconds))
+        }
     }
 
     /// Used to restrict to_socket_addrs results to the address

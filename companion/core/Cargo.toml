@@ -1,0 +1,45 @@
+[package]
+name = "wezterm-companion-core"
+version = "0.0.1"
+edition = "2021"
+publish = false
+description = "Connection, mux protocol and attention detection core for the WezTerm Android companion app"
+
+[lib]
+name = "wezterm_companion_core"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+# Generates the Kotlin bindings from the compiled library.
+# Invoked by the Android Gradle build; see companion/android/app/build.gradle.kts
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+rangeset.workspace = true
+codec.workspace = true
+log.workspace = true
+mux.workspace = true
+regex.workspace = true
+smol.workspace = true
+termwiz.workspace = true
+thiserror.workspace = true
+wezterm-ssh.workspace = true
+wezterm-term = { workspace = true, features = ["use_serde"] }
+ssh-key = { version = "0.6", features = ["ed25519", "encryption", "getrandom", "std"] }
+uniffi = "0.33"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+# There is no system OpenSSL that we can link against on Android
+wezterm-ssh = { workspace = true, features = ["vendored-openssl"] }
+
+[dev-dependencies]
+env_logger.workspace = true
+k9.workspace = true
