@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wezterm.companion.CompanionApp
@@ -77,6 +79,7 @@ import wezterm.companion.core.KeyInfo
 import wezterm.companion.core.certificateMatchesKey
 import wezterm.companion.core.generateSshKey
 import wezterm.companion.core.inspectCertificate
+import wezterm.companion.core.PassphraseStatus
 import wezterm.companion.core.inspectPrivateKey
 import wezterm.companion.data.Profile
 import wezterm.companion.data.SecretBox
@@ -120,17 +123,19 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
     var showErrors by remember { mutableStateOf(false) }
 
     LaunchedEffect(privateKey, passphrase) {
-        keyInfo = null
-        keyError = null
-        if (privateKey.isNotBlank()) {
-            withContext(Dispatchers.Default) {
-                try {
-                    keyInfo = inspectPrivateKey(privateKey, passphrase.ifBlank { null })
-                } catch (e: Exception) {
-                    keyError = e.message
-                }
-            }
+        if (privateKey.isBlank()) {
+            keyInfo = null
+            keyError = null
+            return@LaunchedEffect
         }
+        // Checking a passphrase runs bcrypt, so wait for typing to pause. The
+        // previous result stays on screen meanwhile, keeping the field in place.
+        if (keyInfo?.encrypted == true) delay(PASSPHRASE_CHECK_DELAY_MS)
+        val result = withContext(Dispatchers.Default) {
+            runCatching { inspectPrivateKey(privateKey, passphrase.ifBlank { null }) }
+        }
+        keyInfo = result.getOrNull()
+        keyError = result.exceptionOrNull()?.let { it.message ?: "Not a valid private key" }
     }
     LaunchedEffect(certificate, privateKey) {
         certInfo = null
@@ -191,6 +196,11 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
         if (username.isBlank()) put("username", "Required")
         if (privateKey.isBlank()) put("key", "A private key is required")
         else if (keyError != null) put("key", keyError!!)
+        when (keyInfo?.passphrase) {
+            PassphraseStatus.MISSING -> put("passphrase", "Enter the passphrase for this key")
+            PassphraseStatus.WRONG -> put("passphrase", "This passphrase doesn't unlock the key")
+            else -> {}
+        }
         if (idleSecs.toIntOrNull()?.takeIf { it >= 0 } == null) put("idle", "Seconds, 0 to disable")
         if (suppressSecs.toIntOrNull()?.takeIf { it >= 0 } == null) put("suppress", "Seconds, 0 to disable")
     }
@@ -289,8 +299,14 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
                 OutlinedButton(onClick = { importKey.launch(arrayOf("*/*")) }) { Text("Import") }
                 OutlinedButton(onClick = { pasteTarget = PasteTarget.Key }) { Text("Paste") }
             }
-            if (keyInfo?.encrypted == true || passphrase.isNotEmpty()) {
-                SecretField("Key passphrase", passphrase, { passphrase = it })
+            if (keyInfo?.encrypted == true) {
+                val status = keyInfo?.passphrase
+                SecretField(
+                    "Key passphrase", passphrase, { passphrase = it },
+                    supporting = if (status == PassphraseStatus.CORRECT) "Unlocks this key" else "This key is encrypted",
+                    // Don't flag a missing passphrase until Save, but do flag a wrong one
+                    error = errors["passphrase"].takeIf { showErrors || status == PassphraseStatus.WRONG },
+                )
             }
             keyInfo?.let { info ->
                 Spacer(Modifier.height(12.dp))
@@ -412,6 +428,7 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
 }
 
 private const val MAX_KEY_FILE_BYTES = 64 * 1024
+private const val PASSPHRASE_CHECK_DELAY_MS = 300L
 
 private fun decryptOrEmpty(sealed: String): String = runCatching { SecretBox.decrypt(sealed) }.getOrDefault("")
 
@@ -433,7 +450,13 @@ private fun KeySummary(info: KeyInfo?, error: String?) {
         error != null -> Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         info != null -> Column {
             Text(info.algorithm.uppercase(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(info.fingerprint, style = MaterialTheme.typography.bodySmall, fontFamily = TerminalFont)
+            Text(
+                info.fingerprint,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = TerminalFont,
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp),
+            )
         }
         else -> Text(
             "No key yet. Generate one on this phone, or import an existing OpenSSH private key.",
@@ -511,19 +534,40 @@ private fun Field(
 }
 
 @Composable
-private fun SecretField(label: String, value: String, onValueChange: (String) -> Unit) {
+private fun SecretField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    supporting: String? = null,
+    error: String? = null,
+) {
     val state = rememberTextFieldState(value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    // The last text the two sides agreed on. An incoming value equal to it is
+    // only our own edit coming back, possibly after newer keystrokes, and must
+    // not overwrite them.
+    var synced by remember { mutableStateOf(value) }
     LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }.collect { if (it != value) onValueChange(it) }
+        snapshotFlow { state.text.toString() }.collect {
+            if (it != synced) {
+                synced = it
+                currentOnValueChange(it)
+            }
+        }
     }
     // Keep in step with changes made elsewhere, e.g. generating a new key
     LaunchedEffect(value) {
-        if (state.text.toString() != value) state.setTextAndPlaceCursorAtEnd(value)
+        if (value != synced) {
+            synced = value
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
     }
     var visible by remember { mutableStateOf(false) }
     OutlinedSecureTextField(
         state = state,
         label = { Text(label) },
+        supportingText = (error ?: supporting)?.let { { Text(it) } },
+        isError = error != null,
         textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         trailingIcon = {

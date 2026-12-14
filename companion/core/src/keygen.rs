@@ -1,6 +1,6 @@
 //! SSH key and certificate helpers for the settings screen.
 
-use crate::types::{CertificateInfo, CompanionError, GeneratedKey, KeyInfo};
+use crate::types::{CertificateInfo, CompanionError, GeneratedKey, KeyInfo, PassphraseStatus};
 use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, Certificate, HashAlg, LineEnding, PrivateKey, PublicKey};
 
@@ -23,8 +23,9 @@ pub fn generate_ed25519(comment: &str) -> Result<GeneratedKey, CompanionError> {
     })
 }
 
-/// Describes a private key, decrypting it with `passphrase` if needed in
-/// order to validate that the passphrase is correct.
+/// Describes a private key, and checks whether `passphrase` decrypts it.
+/// The public half of an OpenSSH key is stored unencrypted, so an encrypted
+/// key is described even without its passphrase.
 pub fn inspect_private_key(
     private_key: &str,
     passphrase: Option<&str>,
@@ -36,21 +37,19 @@ pub fn inspect_private_key(
         ))
     })?;
     let encrypted = key.is_encrypted();
-    if encrypted {
-        match passphrase {
-            Some(pass) if !pass.is_empty() => {
-                key.decrypt(pass)
-                    .map_err(|_| invalid("The passphrase does not decrypt this key"))?;
-            }
-            _ => return Err(invalid("This key is encrypted; enter its passphrase")),
-        }
-    }
+    let passphrase = match passphrase.filter(|pass| !pass.is_empty()) {
+        _ if !encrypted => PassphraseStatus::NotNeeded,
+        None => PassphraseStatus::Missing,
+        Some(pass) if key.decrypt(pass).is_ok() => PassphraseStatus::Correct,
+        Some(_) => PassphraseStatus::Wrong,
+    };
     let public: &PublicKey = &key.public_key().clone();
     Ok(KeyInfo {
         public_key: public.to_openssh().map_err(invalid)?,
         fingerprint: public.fingerprint(HashAlg::Sha256).to_string(),
         algorithm: key.algorithm().to_string(),
         encrypted,
+        passphrase,
     })
 }
 
@@ -96,6 +95,29 @@ mod test {
         assert_eq!(info.public_key, key.public_key);
         assert_eq!(info.fingerprint, key.fingerprint);
         assert!(!info.encrypted);
+        assert_eq!(info.passphrase, PassphraseStatus::NotNeeded);
         assert!(inspect_private_key("garbage", None).is_err());
+    }
+
+    #[test]
+    fn inspect_encrypted_key() {
+        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let expected = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let encrypted = key
+            .encrypt(&mut OsRng, "correct horse")
+            .unwrap()
+            .to_openssh(LineEnding::LF)
+            .unwrap();
+
+        let check = |pass: Option<&str>| {
+            let info = inspect_private_key(&encrypted, pass).unwrap();
+            assert!(info.encrypted);
+            assert_eq!(info.fingerprint, expected);
+            info.passphrase
+        };
+        assert_eq!(check(None), PassphraseStatus::Missing);
+        assert_eq!(check(Some("")), PassphraseStatus::Missing);
+        assert_eq!(check(Some("wrong")), PassphraseStatus::Wrong);
+        assert_eq!(check(Some("correct horse")), PassphraseStatus::Correct);
     }
 }

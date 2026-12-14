@@ -216,6 +216,20 @@ pub struct KeyInfo {
     pub fingerprint: String,
     pub algorithm: String,
     pub encrypted: bool,
+    /// Whether the passphrase given to `inspect_private_key` unlocks the key
+    pub passphrase: PassphraseStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PassphraseStatus {
+    /// The key is not encrypted
+    NotNeeded,
+    /// The key is encrypted and no passphrase was given
+    Missing,
+    /// The passphrase does not decrypt the key
+    Wrong,
+    /// The passphrase decrypts the key
+    Correct,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
