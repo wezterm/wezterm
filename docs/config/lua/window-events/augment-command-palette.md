@@ -21,9 +21,15 @@ returned table may have the following fields:
 * `icon` - optional Nerd Fonts glyph name to use for the icon for the entry. See
   [wezterm.nerdfonts](../wezterm/nerdfonts.md) for a list of icon names.
 
-## Adding a Rename Tab entry to the palette
+## Adding multiple entries to the palette
 
-In this example, an entry is added for renaming tabs:
+WezTerm calls only the first handler registered for this event. To add
+multiple commands, return them together in a single table from that handler.
+
+This example adds two commands, one to rename the active tab and one to
+clear its custom title. Define the entries when the configuration loads
+so that the [action callbacks](../wezterm/action_callback.md) are registered
+before the palette opens.
 
 ```lua
 local wezterm = require 'wezterm'
@@ -31,23 +37,31 @@ local act = wezterm.action
 
 local config = wezterm.config_builder()
 
-wezterm.on('augment-command-palette', function(window, pane)
-  return {
-    {
-      brief = 'Rename tab',
-      icon = 'md_rename_box',
+local entries = {
+  {
+    brief = 'Rename tab',
+    icon = 'md_rename_box',
 
-      action = act.PromptInputLine {
-        description = 'Enter new name for tab',
-        initial_value = 'My Tab Name',
-        action = wezterm.action_callback(function(window, pane, line)
-          if line then
-            window:active_tab():set_title(line)
-          end
-        end),
-      },
+    action = act.PromptInputLine {
+      description = 'Enter new name for tab',
+      -- Nightly builds also support initial_value = 'My Tab Name',
+      action = wezterm.action_callback(function(window, pane, line)
+        if line then
+          window:active_tab():set_title(line)
+        end
+      end),
     },
-  }
+  },
+  {
+    brief = 'Clear tab title',
+    action = wezterm.action_callback(function(window, pane)
+      window:active_tab():set_title ''
+    end),
+  },
+}
+
+wezterm.on('augment-command-palette', function(window, pane)
+  return entries
 end)
 
 return config
