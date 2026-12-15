@@ -145,7 +145,8 @@ pub struct PaneScreen {
     pub pane_id: u64,
     pub title: String,
     /// Recent scrollback followed by the viewport, oldest first.
-    /// Trailing whitespace is trimmed.
+    /// Trailing whitespace is trimmed, and so are empty rows below both
+    /// the cursor and the last text.
     pub lines: Vec<String>,
     /// Index into `lines` of the first viewport row
     pub viewport_start: u32,

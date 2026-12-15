@@ -1,6 +1,6 @@
 [package]
 name = "wezterm-companion-core"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 publish = false
 description = "Connection, mux protocol and attention detection core for the WezTerm Android companion app"

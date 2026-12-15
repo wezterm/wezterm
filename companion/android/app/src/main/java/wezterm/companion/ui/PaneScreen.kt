@@ -93,6 +93,7 @@ import wezterm.companion.core.InputAction
 import wezterm.companion.core.Key
 import wezterm.companion.core.PaneScreen as PaneScreenData
 import wezterm.companion.service.HostSession
+import wezterm.companion.service.locationOf
 import wezterm.companion.ui.theme.LocalTerminalColors
 import wezterm.companion.ui.theme.TerminalFont
 import wezterm.companion.ui.theme.forTerminalDisplay
@@ -130,6 +131,7 @@ fun PaneScreen(profileId: String, paneId: ULong, onBack: () -> Unit) {
     val sessions by app.sessions.sessions.collectAsStateWithLifecycle()
     val session = sessions[profileId]
     val profile = app.profiles.get(profileId)
+    val profileCount = app.profiles.profiles.collectAsStateWithLifecycle().value.size
     val status by (session?.status ?: StoppedStatusFlow).collectAsStateWithLifecycle()
     val screen by (session?.screen ?: NoScreenFlow).collectAsStateWithLifecycle()
     val panes by (session?.panes ?: NoPanesFlow).collectAsStateWithLifecycle()
@@ -174,7 +176,11 @@ fun PaneScreen(profileId: String, paneId: ULong, onBack: () -> Unit) {
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            profile?.displayName.orEmpty(),
+                            // Where the pane is, as notifications say it
+                            listOfNotNull(
+                                profile?.displayName?.takeIf { profileCount > 1 },
+                                panes.locationOf(paneId),
+                            ).joinToString(" · ").ifEmpty { profile?.displayName.orEmpty() },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium,

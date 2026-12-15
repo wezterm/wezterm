@@ -59,6 +59,9 @@ import wezterm.companion.core.PaneSummary
 import wezterm.companion.data.Profile
 import wezterm.companion.service.HostSession
 import wezterm.companion.service.MonitorService
+import wezterm.companion.service.TabNumber
+import wezterm.companion.service.tabNumbers
+import wezterm.companion.service.tabs
 import wezterm.companion.ui.theme.LocalStatusColors
 import wezterm.companion.ui.theme.TerminalFont
 import wezterm.companion.ui.theme.forTerminalDisplay
@@ -294,19 +297,13 @@ private fun HostPanes(session: HostSession, onOpenPane: (ULong) -> Unit) {
     }
     // Mirror WezTerm: tabs in tab-bar order, numbered per window, and
     // panes in each tab from left to right and top to bottom
-    val tabs = panes.groupBy { it.tabId }.values.sortedBy { it.first().tabIndex }
-    val windows = tabs.map { it.first().windowId }.distinct()
+    val tabs = panes.tabs()
+    val numbers = panes.tabNumbers()
     Column(modifier = Modifier.padding(top = 4.dp)) {
         for (tab in tabs) {
-            val first = tab.first()
-            val number = tabs.filter { it.first().windowId == first.windowId }.indexOf(tab) + 1
-            TabHeader(
-                window = if (windows.size > 1) windows.indexOf(first.windowId) + 1 else null,
-                number = number,
-                tab = tab,
-            )
+            TabHeader(numbers.getValue(tab.first().tabId), tab)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (pane in tab.sortedBy { it.paneIndex }) {
+                for (pane in tab) {
                     PaneRow(pane, now, onClick = { onOpenPane(pane.paneId) })
                 }
             }
@@ -320,15 +317,11 @@ private fun HostPanes(session: HostSession, onOpenPane: (ULong) -> Unit) {
  * only its number, as its card already carries the title.
  */
 @Composable
-private fun TabHeader(window: Int?, number: Int, tab: List<PaneSummary>) {
+private fun TabHeader(number: TabNumber, tab: List<PaneSummary>) {
     val title = tab.first().tabTitle.ifBlank {
         if (tab.size > 1) (tab.firstOrNull { it.isActive } ?: tab.first()).title else ""
     }
-    val label = listOfNotNull(
-        window?.let { "Window $it" },
-        "Tab $number",
-        title.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
+    val label = listOfNotNull(number.toString(), title.takeIf { it.isNotBlank() }).joinToString(" · ")
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 12.dp, bottom = 6.dp)

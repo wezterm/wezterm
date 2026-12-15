@@ -79,21 +79,22 @@ class Notifier(private val context: Context) {
         )
     }
 
-    fun showAttention(profile: Profile, attention: Attention) {
+    /**
+     * Shows what a pane asks of the user. [location] says where the pane
+     * is, e.g. "Tab 1 · left · stefan_agent", when it is known.
+     */
+    fun showAttention(profile: Profile, attention: Attention, location: String?) {
         val key = attentionKey(profile.id, attention.paneId)
         if (shown[key] == attention.signature) {
             return
         }
         shown[key] = attention.signature
 
-        val headline = when (attention.kind) {
-            AttentionKind.CHOICE -> "Choose an option"
-            AttentionKind.CONFIRM -> "Confirmation needed"
-            AttentionKind.CONTINUE -> "Waiting to continue"
-            AttentionKind.QUESTION -> "Question"
-            AttentionKind.IDLE -> "Finished"
-        }
-        val where = attention.paneTitle.ifBlank { "pane ${attention.paneId}" }
+        // A collapsed notification shows one line of title and one of
+        // text, so the title says where and the text says what is asked;
+        // the buttons show that it's a decision
+        val where = location ?: attention.paneTitle.ifBlank { "Pane ${attention.paneId}" }
+        val text = if (attention.kind == AttentionKind.IDLE) "Finished: ${attention.prompt}" else attention.prompt
         val replyAction = if (attention.acceptsText) replyAction(profile.id, attention) else null
         val maxOptions = if (replyAction != null) MAX_ACTIONS - 1 else MAX_ACTIONS
         val buttons = attention.options.take(maxOptions)
@@ -102,6 +103,7 @@ class Notifier(private val context: Context) {
         val spellOut = attention.options.size > buttons.size ||
             buttons.any { it.label.length > SHORT_LABEL }
         val lines = buildList {
+            if (attention.kind == AttentionKind.IDLE) add("Finished, waiting for you.")
             addAll(attention.context.takeLast(MAX_CONTEXT_LINES))
             if (lastOrNull() != attention.prompt) add(attention.prompt)
             if (spellOut) attention.options.forEachIndexed { i, o -> add(numbered(i, o.label)) }
@@ -113,9 +115,9 @@ class Notifier(private val context: Context) {
             if (attention.kind == AttentionKind.IDLE) CHANNEL_UPDATES else CHANNEL_DECISIONS,
         )
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("$headline · $where")
-            .setContentText(attention.prompt)
-            .setSubText(profile.displayName)
+            .setContentTitle(where)
+            .setContentText(text)
+            .setSubText(computerName(profile))
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openPaneIntent(profile.id, attention.paneId))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
@@ -146,6 +148,16 @@ class Notifier(private val context: Context) {
         }
         replyAction?.let(builder::addAction)
         notify(key, builder.build())
+    }
+
+    /**
+     * The computer's name for the notification header, when there is more
+     * than one computer to tell apart. The header shares its row with the
+     * title, so it is left out when it adds nothing.
+     */
+    private fun computerName(profile: Profile): String? {
+        val app = context.applicationContext as wezterm.companion.CompanionApp
+        return profile.displayName.takeIf { app.profiles.profiles.value.size > 1 }
     }
 
     private fun replyAction(profileId: String, attention: Attention): NotificationCompat.Action {
@@ -200,15 +212,15 @@ class Notifier(private val context: Context) {
         cancelHostKeyRequest(profileId)
     }
 
-    fun showAlert(profile: Profile, alert: PaneAlert) {
+    fun showAlert(profile: Profile, alert: PaneAlert, location: String?) {
         val settings = (context.applicationContext as wezterm.companion.CompanionApp).settings.values.value
         if (alert.kind == AlertKind.BELL && !settings.notifyOnBell) {
             return
         }
-        val where = alert.paneTitle.ifBlank { "pane ${alert.paneId}" }
+        val where = location ?: alert.paneTitle.ifBlank { "Pane ${alert.paneId}" }
         val title = when (alert.kind) {
-            AlertKind.BELL -> "Bell · $where"
-            AlertKind.TOAST -> alert.title?.takeIf { it.isNotBlank() } ?: where
+            AlertKind.BELL -> where
+            AlertKind.TOAST -> listOfNotNull(alert.title?.takeIf { it.isNotBlank() }, where).joinToString(" · ")
         }
         val text = when (alert.kind) {
             AlertKind.BELL -> "The terminal rang the bell"
@@ -218,7 +230,7 @@ class Notifier(private val context: Context) {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
-            .setSubText(profile.displayName)
+            .setSubText(computerName(profile))
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(openPaneIntent(profile.id, alert.paneId))
             .setAutoCancel(true)

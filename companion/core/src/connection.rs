@@ -1027,6 +1027,12 @@ impl Engine {
         }
 
         if !to_notify.is_empty() && !self.user_is_active() {
+            // The app describes where a pane is from the pane list, so it
+            // must have an up to date list before it hears about the pane,
+            // e.g. just after connecting to a prompt that is already shown
+            if self.summary_dirty || self.last_summary.is_none() {
+                self.send_summary(now);
+            }
             for pane_id in to_notify {
                 let Some(pane) = self.panes.get_mut(&pane_id) else {
                     continue;
@@ -1046,15 +1052,7 @@ impl Engine {
             .last_summary
             .is_none_or(|t| now.duration_since(t) >= SUMMARY_INTERVAL);
         if self.summary_dirty && summary_due {
-            self.summary_dirty = false;
-            self.last_summary = Some(now);
-            let mut summaries: Vec<PaneSummary> = self
-                .panes
-                .values()
-                .map(|p| self.summarize(p, now))
-                .collect();
-            summaries.sort_by_key(|s| (s.window_id, s.tab_id, s.pane_id));
-            self.shared.listener.on_panes(summaries);
+            self.send_summary(now);
         }
 
         let watched = *self.shared.watched.lock().unwrap();
@@ -1072,6 +1070,18 @@ impl Engine {
                 }
             }
         }
+    }
+
+    fn send_summary(&mut self, now: Instant) {
+        self.summary_dirty = false;
+        self.last_summary = Some(now);
+        let mut summaries: Vec<PaneSummary> = self
+            .panes
+            .values()
+            .map(|p| self.summarize(p, now))
+            .collect();
+        summaries.sort_by_key(|s| (s.window_id, s.tab_id, s.pane_id));
+        self.shared.listener.on_panes(summaries);
     }
 
     fn summarize(&self, p: &PaneState, now: Instant) -> PaneSummary {
@@ -1107,19 +1117,25 @@ fn screen_of(pane: &PaneState) -> PaneScreen {
         .unwrap_or(pane.physical_top)
         .min(pane.physical_top);
     let end = pane.window_end();
-    let lines: Vec<String> = (start..end)
+    let mut lines: Vec<String> = (start..end)
         .map(|idx| pane.lines.get(&idx).cloned().unwrap_or_default())
         .collect();
-    let cursor_line = pane.cursor.y - start;
+    let cursor_line = usize::try_from(pane.cursor.y - start)
+        .ok()
+        .filter(|row| *row < lines.len());
+    // Leave out the empty screen below the cursor and the last text, as a
+    // phone shows the bottom of the screen and would show only blank rows
+    let used = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |row| row + 1)
+        .max(cursor_line.map_or(0, |row| row + 1));
+    lines.truncate(used);
     PaneScreen {
         pane_id: pane.pane_id as u64,
         title: pane.title.clone(),
-        viewport_start: (pane.physical_top - start) as u32,
-        cursor_line: if cursor_line >= 0 && (cursor_line as usize) < lines.len() {
-            Some(cursor_line as u32)
-        } else {
-            None
-        },
+        viewport_start: ((pane.physical_top - start) as usize).min(lines.len()) as u32,
+        cursor_line: cursor_line.map(|row| row as u32),
         cursor_col: pane.cursor.x as u32,
         cols: pane.cols as u32,
         lines,

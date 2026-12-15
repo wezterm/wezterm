@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -67,6 +70,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +117,12 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
     var enabled by rememberSaveable { mutableStateOf(existing?.enabled ?: true) }
     var idleSecs by rememberSaveable { mutableStateOf((existing?.idleAfterSecs ?: Profile.DEFAULT_IDLE_SECS).toString()) }
     var suppressSecs by rememberSaveable { mutableStateOf((existing?.suppressWhenActiveSecs ?: Profile.DEFAULT_SUPPRESS_SECS).toString()) }
+
+    // The key file the current key was imported from, if any, which the
+    // user may have deleted once the key is saved (encrypted) in the app
+    var importedKeyUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val importedKey = remember(importedKeyUri) { importedKeyUri?.let { PickedDocument.describe(context, it) } }
+    var deleteImportedKey by rememberSaveable { mutableStateOf(false) }
 
     var keyInfo by remember { mutableStateOf<KeyInfo?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
@@ -180,8 +190,11 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
 
     val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        readDocument(uri)?.let { privateKey = it.trim() }
-            ?: scope.launch { snackbar.showSnackbar("Couldn't read that file") }
+        readDocument(uri)?.let {
+            privateKey = it.trim()
+            importedKeyUri = uri
+            deleteImportedKey = false
+        } ?: scope.launch { snackbar.showSnackbar("Couldn't read that file") }
     }
     val importCert = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -228,6 +241,12 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
                 suppressWhenActiveSecs = suppressSecs.toInt(),
             )
             app.profiles.upsert(profile)
+            // Only now that the key is saved is the file no longer needed
+            importedKey?.takeIf { deleteImportedKey }?.let { file ->
+                val message = if (file.delete(context)) "Deleted ${file.name}"
+                else "Couldn't delete ${file.name}. Delete it in your Files app."
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
             MonitorService.startIfNeeded(context)
             onDone()
         }
@@ -293,11 +312,15 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
                 FilledTonalButton(onClick = {
                     val generated = generateSshKey("${username.ifBlank { "me" }}@wezterm-companion")
                     privateKey = generated.privateKey
+                    importedKeyUri = null
                     passphrase = ""
                     certificate = ""
                 }) { Text("Generate") }
                 OutlinedButton(onClick = { importKey.launch(arrayOf("*/*")) }) { Text("Import") }
                 OutlinedButton(onClick = { pasteTarget = PasteTarget.Key }) { Text("Paste") }
+            }
+            importedKey?.let { file ->
+                ImportedKeyFile(file, deleteImportedKey) { deleteImportedKey = it }
             }
             if (keyInfo?.encrypted == true) {
                 val status = keyInfo?.passphrase
@@ -402,7 +425,12 @@ fun ProfileEditScreen(profileId: String?, onDone: () -> Unit) {
             placeholder = if (target == PasteTarget.Key) "-----BEGIN OPENSSH PRIVATE KEY-----" else "ssh-ed25519-cert-v01@openssh.com AAAA…",
             onDismiss = { pasteTarget = null },
             onConfirm = { value ->
-                if (target == PasteTarget.Key) privateKey = value.trim() else certificate = value.trim()
+                if (target == PasteTarget.Key) {
+                    privateKey = value.trim()
+                    importedKeyUri = null
+                } else {
+                    certificate = value.trim()
+                }
                 pasteTarget = null
             },
         )
@@ -531,6 +559,43 @@ private fun Field(
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false),
         modifier = modifier.fillMaxWidth().padding(bottom = 4.dp),
     )
+}
+
+/**
+ * Offers to delete the file a key was imported from. The key is stored
+ * encrypted in the app, so a copy left in Downloads is only a risk.
+ */
+@Composable
+private fun ImportedKeyFile(file: PickedDocument, delete: Boolean, onDeleteChange: (Boolean) -> Unit) {
+    if (!file.deletable) {
+        Text(
+            "Imported from ${file.name}. The key is stored encrypted in this app, so you can " +
+                "delete that file in your Files app once you've saved.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        return
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .toggleable(value = delete, role = Role.Checkbox, onValueChange = onDeleteChange),
+    ) {
+        Checkbox(checked = delete, onCheckedChange = null)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Delete ${file.name} after saving", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "The key is stored encrypted in this app, so the file isn't needed. " +
+                    "Keep it if you use it elsewhere.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

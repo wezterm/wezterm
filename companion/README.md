@@ -5,7 +5,7 @@ Get a notification on your phone when a program running in WezTerm on your compu
 The typical case is a long running AI coding agent: you start it, walk away, and it stops to ask for permission or for a decision.
 Without the companion you might come back hours later to find it waiting the whole time.
 
-Version 0.0.1.
+Version 0.0.2.
 
 ## What it does
 

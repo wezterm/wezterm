@@ -138,7 +138,7 @@ class HostSession(
         _panes.update { list ->
             list.map { if (it.paneId == attention.paneId) it.copy(attention = attention) else it }
         }
-        app.notifier.showAttention(profile, attention)
+        app.notifier.showAttention(profile, attention, _panes.value.locationOf(attention.paneId))
     }
 
     override fun onAttentionCleared(paneId: ULong) {
@@ -146,7 +146,7 @@ class HostSession(
     }
 
     override fun onAlert(alert: PaneAlert) {
-        app.notifier.showAlert(profile, alert)
+        app.notifier.showAlert(profile, alert, _panes.value.locationOf(alert.paneId))
     }
 
     class StalePromptException : Exception("This prompt is no longer on screen")
