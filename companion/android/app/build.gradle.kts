@@ -119,6 +119,40 @@ abstract class UniffiBindgen : DefaultTask() {
     }
 }
 
+/**
+ * Copies the terminal font that WezTerm ships (assets/fonts) into an
+ * Android resource directory, so the repository keeps a single copy.
+ */
+abstract class TerminalFonts : DefaultTask() {
+    @get:Inject abstract val fsOps: FileSystemOperations
+    /** Font files, keyed by the resource name to give each one */
+    @get:Input abstract val names: MapProperty<String, String>
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fontsDir: DirectoryProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        fsOps.sync {
+            from(fontsDir) { include(names.get().keys) }
+            into(outputDir.dir("font"))
+            rename { names.get().getValue(it) }
+        }
+    }
+}
+
+val terminalFonts = tasks.register<TerminalFonts>("terminalFonts") {
+    description = "Copies the terminal font into the app's resources"
+    fontsDir.set(workspaceDir.resolve("assets/fonts"))
+    names.set(
+        mapOf(
+            "JetBrainsMono-Regular.ttf" to "jetbrains_mono_regular.ttf",
+            "JetBrainsMono-Bold.ttf" to "jetbrains_mono_bold.ttf",
+        )
+    )
+    outputDir.set(layout.buildDirectory.dir("generated/fonts/res"))
+}
+
 val rustSources = fileTree(workspaceDir) {
     include("**/*.rs", "**/Cargo.toml", "Cargo.lock", "companion/core/uniffi.toml")
     exclude("target/**", "companion/android/**", "docs/**", ".git/**")
@@ -148,6 +182,7 @@ androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindgen, UniffiBindgen::outputDir)
+        variant.sources.res?.addGeneratedSourceDirectory(terminalFonts, TerminalFonts::outputDir)
     }
 }
 

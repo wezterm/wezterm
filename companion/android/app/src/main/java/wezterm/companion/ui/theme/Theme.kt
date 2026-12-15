@@ -1,5 +1,6 @@
 package wezterm.companion.ui.theme
 
+import android.graphics.Paint
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -12,7 +13,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import wezterm.companion.R
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF3D5AFE),
@@ -64,7 +68,35 @@ val LocalStatusColors = staticCompositionLocalOf {
     StatusColors(Color(0xFF2E9E5B), Color(0xFF8E90A6), Color(0xFFE08A00), Color(0xFFD93A3A))
 }
 
-val TerminalFont = FontFamily.Monospace
+/**
+ * JetBrains Mono, the font WezTerm ships. Unlike the system monospace
+ * font it has box drawing and block characters at the same width as
+ * letters, so tables and borders drawn by terminal programs line up.
+ */
+val TerminalFont = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold),
+)
+
+/**
+ * Symbols that terminal programs use but that some phones have no font
+ * for, with look-alikes that [TerminalFont] has. Claude Code, for one,
+ * draws its mode indicator with ⏵⏵.
+ */
+private val lookAlikes = mapOf(
+    '⏴' to '◂', '⏵' to '▸', '⏶' to '▴', '⏷' to '▾',
+    '⏸' to '‖', '⏹' to '■', '⏺' to '●',
+)
+
+/** The [lookAlikes] for the symbols that this phone can't draw */
+private val substitutes: Map<Char, Char> by lazy {
+    val paint = Paint()
+    lookAlikes.filterKeys { !paint.hasGlyph(it.toString()) }
+}
+
+/** Terminal text with symbols this phone can't draw replaced by look-alikes */
+fun String.forTerminalDisplay(): String =
+    if (none { it in substitutes }) this else String(CharArray(length) { substitutes[this[it]] ?: this[it] })
 
 @Composable
 fun CompanionTheme(content: @Composable () -> Unit) {

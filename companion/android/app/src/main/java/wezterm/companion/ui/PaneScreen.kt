@@ -95,6 +95,7 @@ import wezterm.companion.core.PaneScreen as PaneScreenData
 import wezterm.companion.service.HostSession
 import wezterm.companion.ui.theme.LocalTerminalColors
 import wezterm.companion.ui.theme.TerminalFont
+import wezterm.companion.ui.theme.forTerminalDisplay
 import wezterm.companion.voice.SpeechInput
 import wezterm.companion.voice.rememberSpeechInput
 
@@ -333,7 +334,7 @@ private fun TerminalView(screen: PaneScreenData, wrap: Boolean) {
                 itemsIndexed(screen.lines) { index, line ->
                     val isCursorLine = screen.cursorLine?.toInt() == index
                     Text(
-                        text = line.ifEmpty { " " },
+                        text = line.ifEmpty { " " }.forTerminalDisplay(),
                         style = style,
                         softWrap = wrap,
                         maxLines = if (wrap) Int.MAX_VALUE else 1,

@@ -123,6 +123,14 @@ pub struct PaneSummary {
     pub cols: u32,
     pub rows: u32,
     pub is_active: bool,
+    /// Position of the pane's tab in WezTerm's tab order, counting from 0
+    pub tab_index: u32,
+    /// Position of the pane in its tab, in WezTerm's order: left before
+    /// right and top before bottom
+    pub pane_index: u32,
+    /// Where the pane sits in its tab, e.g. "left" or "top right"; empty
+    /// when it fills the tab
+    pub position: String,
     pub status: PaneStatus,
     /// The last non-empty line of the screen
     pub last_line: String,

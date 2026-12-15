@@ -14,7 +14,7 @@ use codec::{
 };
 use mux::client::ClientId;
 use mux::renderable::StableCursorPosition;
-use mux::tab::PaneNode;
+use mux::tab::{PaneNode, SplitDirection};
 use rangeset::RangeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -368,6 +368,66 @@ fn signature(kind: AttentionKind, d: &Detection) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Where a pane is in WezTerm's tab order and in its tab's splits
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Layout {
+    tab_index: usize,
+    pane_index: usize,
+    /// Where the pane is from top to bottom
+    vertical: Side,
+    /// Where the pane is from left to right
+    horizontal: Side,
+}
+
+/// Where a pane is along one axis of its tab
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum Side {
+    /// No split along this axis: the pane spans the whole tab
+    #[default]
+    Whole,
+    /// Top or left
+    First,
+    Middle,
+    /// Bottom or right
+    Last,
+}
+
+impl Side {
+    /// The side after descending into one half of a split along this axis
+    fn then(self, half: Side) -> Side {
+        match self {
+            Side::Whole => half,
+            same if same == half => same,
+            _ => Side::Middle,
+        }
+    }
+}
+
+impl Layout {
+    /// Describes where the pane is in its tab: "left", "top right" and so
+    /// on, or "" when it fills the tab
+    fn position(&self) -> String {
+        let vertical = match self.vertical {
+            Side::Whole => None,
+            Side::First => Some("top"),
+            Side::Middle => Some("middle"),
+            Side::Last => Some("bottom"),
+        };
+        let horizontal = match self.horizontal {
+            Side::Whole => None,
+            Side::First => Some("left"),
+            Side::Middle => Some("middle"),
+            Side::Last => Some("right"),
+        };
+        match (vertical, horizontal) {
+            (Some("middle"), Some("middle")) => "center".to_string(),
+            (Some(v), Some(h)) => format!("{v} {h}"),
+            (Some(only), None) | (None, Some(only)) => only.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
 struct PaneState {
     pane_id: usize,
     tab_id: usize,
@@ -376,6 +436,7 @@ struct PaneState {
     title: String,
     working_dir: Option<String>,
     is_active: bool,
+    layout: Layout,
     cols: usize,
     rows: usize,
     physical_top: StableRowIndex,
@@ -677,13 +738,20 @@ impl Engine {
         let before = self.topology();
         let mut seen = vec![];
         self.tab_titles.clear();
-        for (idx, tab) in response.tabs.into_iter().enumerate() {
+        for (tab_index, tab) in response.tabs.into_iter().enumerate() {
             let mut entries = vec![];
-            collect_entries(tab, &mut entries);
-            if let (Some(first), Some(title)) = (entries.first(), response.tab_titles.get(idx)) {
+            collect_entries(tab, Layout::default(), &mut entries);
+            if let (Some((first, _)), Some(title)) =
+                (entries.first(), response.tab_titles.get(tab_index))
+            {
                 self.tab_titles.insert(first.tab_id, title.clone());
             }
-            for entry in entries {
+            for (pane_index, (entry, layout)) in entries.into_iter().enumerate() {
+                let layout = Layout {
+                    tab_index,
+                    pane_index,
+                    ..layout
+                };
                 seen.push(entry.pane_id);
                 let pane = self.panes.entry(entry.pane_id).or_insert_with(|| {
                     let mut pending = RangeSet::new();
@@ -700,6 +768,7 @@ impl Engine {
                         title: String::new(),
                         working_dir: None,
                         is_active: false,
+                        layout,
                         cols: entry.size.cols,
                         rows: entry.size.rows,
                         physical_top: top,
@@ -726,6 +795,7 @@ impl Engine {
                 pane.title = entry.title;
                 pane.working_dir = entry.working_dir.map(|u| u.url.to_string());
                 pane.is_active = entry.is_active_pane;
+                pane.layout = layout;
             }
         }
         let removed: Vec<usize> = self
@@ -757,6 +827,7 @@ impl Engine {
                 &p.title,
                 &p.working_dir,
                 p.is_active,
+                p.layout,
                 self.tab_titles.get(&p.tab_id),
             )
                 .hash(&mut hasher);
@@ -1004,12 +1075,7 @@ impl Engine {
     }
 
     fn summarize(&self, p: &PaneState, now: Instant) -> PaneSummary {
-        let last_line = p
-            .viewport()
-            .iter()
-            .rev()
-            .find_map(|l| crate::detect::preview_text(l))
-            .unwrap_or_default();
+        let last_line = crate::detect::preview(&p.viewport());
         PaneSummary {
             pane_id: p.pane_id as u64,
             tab_id: p.tab_id as u64,
@@ -1021,6 +1087,9 @@ impl Engine {
             cols: p.cols as u32,
             rows: p.rows as u32,
             is_active: p.is_active,
+            tab_index: p.layout.tab_index as u32,
+            pane_index: p.layout.pane_index as u32,
+            position: p.layout.position(),
             status: p.status(now),
             last_line: last_line.trim().to_string(),
             last_output_ms: epoch_ms(p.last_output_wall),
@@ -1058,13 +1127,100 @@ fn screen_of(pane: &PaneState) -> PaneScreen {
     }
 }
 
-fn collect_entries(node: PaneNode, out: &mut Vec<mux::tab::PaneEntry>) {
+/// Lists the panes of a tab's split tree in WezTerm's order, with where
+/// each one sits in the tab
+fn collect_entries(node: PaneNode, at: Layout, out: &mut Vec<(mux::tab::PaneEntry, Layout)>) {
     match node {
         PaneNode::Empty => {}
-        PaneNode::Leaf(entry) => out.push(entry),
-        PaneNode::Split { left, right, .. } => {
-            collect_entries(*left, out);
-            collect_entries(*right, out);
+        PaneNode::Leaf(entry) => out.push((entry, at)),
+        PaneNode::Split { left, right, node } => {
+            collect_entries(*left, at.split(node.direction, Side::First), out);
+            collect_entries(*right, at.split(node.direction, Side::Last), out);
         }
+    }
+}
+
+impl Layout {
+    /// The layout of one half of a split of this area
+    fn split(self, direction: SplitDirection, half: Side) -> Layout {
+        match direction {
+            // A horizontal split puts its halves side by side
+            SplitDirection::Horizontal => Layout {
+                horizontal: self.horizontal.then(half),
+                ..self
+            },
+            SplitDirection::Vertical => Layout {
+                vertical: self.vertical.then(half),
+                ..self
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use SplitDirection::{Horizontal, Vertical};
+
+    /// A split tree of panes, without the pane details
+    enum Tree {
+        Pane,
+        Split(SplitDirection, Box<Tree>, Box<Tree>),
+    }
+
+    fn split(direction: SplitDirection, first: Tree, second: Tree) -> Tree {
+        Tree::Split(direction, Box::new(first), Box::new(second))
+    }
+
+    fn positions(tree: &Tree) -> Vec<String> {
+        fn walk(tree: &Tree, at: Layout, out: &mut Vec<String>) {
+            match tree {
+                Tree::Pane => out.push(at.position()),
+                Tree::Split(direction, first, second) => {
+                    walk(first, at.split(*direction, Side::First), out);
+                    walk(second, at.split(*direction, Side::Last), out);
+                }
+            }
+        }
+        let mut out = vec![];
+        walk(tree, Layout::default(), &mut out);
+        out
+    }
+
+    #[test]
+    fn single_pane_has_no_position() {
+        assert_eq!(positions(&Tree::Pane), vec![""]);
+    }
+
+    #[test]
+    fn positions_of_split_panes() {
+        use Tree::Pane;
+        // An agent on the left, a shell and a small status pane on the right
+        let agent = split(Horizontal, Pane, split(Vertical, Pane, Pane));
+        assert_eq!(positions(&agent), vec!["left", "top right", "bottom right"]);
+
+        let rows = split(Vertical, Pane, split(Vertical, Pane, Pane));
+        assert_eq!(positions(&rows), vec!["top", "middle", "bottom"]);
+
+        let columns = split(Horizontal, split(Horizontal, Pane, Pane), Pane);
+        assert_eq!(positions(&columns), vec!["left", "middle", "right"]);
+
+        // Three rows of three columns, made as WezTerm would
+        let row = || split(Horizontal, Pane, split(Horizontal, Pane, Pane));
+        let grid = split(Vertical, row(), split(Vertical, row(), row()));
+        assert_eq!(
+            positions(&grid),
+            vec![
+                "top left",
+                "top middle",
+                "top right",
+                "middle left",
+                "center",
+                "middle right",
+                "bottom left",
+                "bottom middle",
+                "bottom right",
+            ]
+        );
     }
 }

@@ -260,12 +260,25 @@ pub fn summarize_idle(lines: &[String]) -> Option<Detection> {
     })
 }
 
-/// The text of a line worth showing as a preview of the pane: not blank,
-/// not a rule or box edge and not a bare prompt such as `>` or `$`.
-/// Box borders are removed.
-pub(crate) fn preview_text(line: &str) -> Option<String> {
-    let row = Row::parse(line);
-    (row.is_content() && !is_bare_prompt(&row.text)).then_some(row.text)
+/// The line that best previews a screen: the last line of output above
+/// any input area at the bottom (agents draw an input box with a status
+/// footer beneath it), skipping blank lines, rules, box edges and bare
+/// prompts such as `>` or `$`. Box borders are removed.
+pub(crate) fn preview(lines: &[String]) -> String {
+    let rows: Vec<Row> = lines.iter().map(|l| Row::parse(l)).collect();
+    let Some(last) = rows.iter().rposition(Row::is_content) else {
+        return String::new();
+    };
+    let is_preview = |r: &&Row| r.is_content() && !is_bare_prompt(&r.text);
+    let end = input_area_top(&rows, last);
+    rows[..end]
+        .iter()
+        .rev()
+        .find(is_preview)
+        // Only an input area on screen: preview what it holds
+        .or_else(|| rows[end..].iter().rev().find(is_preview))
+        .map(|r| r.text.clone())
+        .unwrap_or_default()
 }
 
 fn is_bare_prompt(text: &str) -> bool {
@@ -1051,14 +1064,38 @@ What should the release be called? ",
 
     #[test]
     fn preview_skips_prompts_and_decoration() {
-        assert_equal!(preview_text(">"), None);
-        assert_equal!(preview_text("$ "), None);
-        assert_equal!(preview_text("────────────"), None);
-        assert_equal!(preview_text("│ > │"), None);
         assert_equal!(
-            preview_text("  Which would you prefer?"),
-            Some("Which would you prefer?".to_string())
+            preview(&screen("Which would you prefer?\n>")),
+            "Which would you prefer?"
         );
+        assert_equal!(preview(&screen("done\n$ \n\n")), "done");
+        assert_equal!(preview(&screen("hello\n│ > │\n────────────")), "hello");
+        assert_equal!(preview(&screen("\n\n")), "");
+        assert_equal!(preview(&screen("user@host:~$ ls\nREADME.md")), "README.md");
+    }
+
+    #[test]
+    fn preview_skips_agent_input_box_and_footer() {
+        let lines = screen(
+            "● recap: training is expected to take about 28 hours.
+  Next, I'll check the step time after about 50 steps.
+────────────────────────────────────────
+❯ check status
+────────────────────────────────────────
+  ⏵⏵ auto mode on · 2 shells · ↓ to manage",
+        );
+        assert_equal!(
+            preview(&lines),
+            "Next, I'll check the step time after about 50 steps."
+        );
+
+        let only_box = screen(
+            "────────────────────
+❯ draft reply
+────────────────────
+  ? for shortcuts",
+        );
+        assert_equal!(preview(&only_box), "? for shortcuts");
     }
 
     #[test]

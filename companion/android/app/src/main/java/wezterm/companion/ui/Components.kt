@@ -48,6 +48,7 @@ import wezterm.companion.service.HostKeyRequest
 import wezterm.companion.ui.theme.LocalStatusColors
 import wezterm.companion.ui.theme.LocalTerminalColors
 import wezterm.companion.ui.theme.TerminalFont
+import wezterm.companion.ui.theme.forTerminalDisplay
 
 @Composable
 fun StatusDot(status: PaneStatus, modifier: Modifier = Modifier) {
@@ -159,7 +160,7 @@ fun AttentionCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        context.takeLast(5).joinToString("\n"),
+                        context.takeLast(5).joinToString("\n").forTerminalDisplay(),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = TerminalFont,

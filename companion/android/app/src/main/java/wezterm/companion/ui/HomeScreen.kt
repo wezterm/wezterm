@@ -43,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +61,7 @@ import wezterm.companion.service.HostSession
 import wezterm.companion.service.MonitorService
 import wezterm.companion.ui.theme.LocalStatusColors
 import wezterm.companion.ui.theme.TerminalFont
+import wezterm.companion.ui.theme.forTerminalDisplay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -270,12 +273,6 @@ private fun HostHeader(
     }
 }
 
-private fun PaneSummary.sortRank(): Int = when (status) {
-    PaneStatus.NEEDS_ATTENTION -> 0
-    PaneStatus.BUSY -> 1
-    PaneStatus.QUIET -> 2
-}
-
 @Composable
 private fun HostPanes(session: HostSession, onOpenPane: (ULong) -> Unit) {
     val panes by session.panes.collectAsStateWithLifecycle()
@@ -295,9 +292,63 @@ private fun HostPanes(session: HostSession, onOpenPane: (ULong) -> Unit) {
         )
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-        for (pane in panes.sortedWith(compareBy({ it.sortRank() }, { -it.lastOutputMs.toLong() }))) {
-            PaneRow(pane, now, onClick = { onOpenPane(pane.paneId) })
+    // Mirror WezTerm: tabs in tab-bar order, numbered per window, and
+    // panes in each tab from left to right and top to bottom
+    val tabs = panes.groupBy { it.tabId }.values.sortedBy { it.first().tabIndex }
+    val windows = tabs.map { it.first().windowId }.distinct()
+    Column(modifier = Modifier.padding(top = 4.dp)) {
+        for (tab in tabs) {
+            val first = tab.first()
+            val number = tabs.filter { it.first().windowId == first.windowId }.indexOf(tab) + 1
+            TabHeader(
+                window = if (windows.size > 1) windows.indexOf(first.windowId) + 1 else null,
+                number = number,
+                tab = tab,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (pane in tab.sortedBy { it.paneIndex }) {
+                    PaneRow(pane, now, onClick = { onOpenPane(pane.paneId) })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Names a tab the way WezTerm's tab bar does: its own title if it has one,
+ * otherwise the title of its active pane. A tab with a single pane shows
+ * only its number, as its card already carries the title.
+ */
+@Composable
+private fun TabHeader(window: Int?, number: Int, tab: List<PaneSummary>) {
+    val title = tab.first().tabTitle.ifBlank {
+        if (tab.size > 1) (tab.firstOrNull { it.isActive } ?: tab.first()).title else ""
+    }
+    val label = listOfNotNull(
+        window?.let { "Window $it" },
+        "Tab $number",
+        title.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 12.dp, bottom = 6.dp)
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (tab.size > 1) {
+            Text(
+                "${tab.size} panes",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp),
+            )
         }
     }
 }
@@ -329,7 +380,7 @@ private fun PaneRow(pane: PaneSummary, now: Long, onClick: () -> Unit) {
                 )
             }
             val location = listOfNotNull(
-                pane.tabTitle.takeIf { it.isNotBlank() && it != pane.title },
+                pane.position.takeIf { it.isNotBlank() },
                 pane.workingDir?.let(::shortPath),
             ).joinToString(" · ")
             if (location.isNotEmpty()) {
@@ -366,7 +417,7 @@ private fun PaneRow(pane: PaneSummary, now: Long, onClick: () -> Unit) {
                 }
             } else if (pane.lastLine.isNotBlank()) {
                 Text(
-                    pane.lastLine,
+                    pane.lastLine.forTerminalDisplay(),
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = TerminalFont,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
