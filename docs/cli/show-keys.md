@@ -43,6 +43,22 @@ Mouse
         ...
 ```
 
+## Inspect a key table in Lua
+
+Use `--lua` to find individual assignments to copy into your configuration.
+Put ordinary bindings in `config.keys` and named tables in `config.key_tables`.
+These are separate fields of the configuration object.
+
+For example, to inspect the default bindings for copy mode, run
+
+```console
+wezterm -n show-keys --lua --key-table copy_mode
+```
+
+The `-n` option skips your configuration. Omit it to inspect your configured
+bindings. With `--key-table copy_mode`, the output contains only the
+`copy_mode` table under `key_tables`.
+
 ## Synopsis
 
 ```console
