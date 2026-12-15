@@ -245,6 +245,13 @@ pub trait TerminalConfiguration: Downcast + std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// When true, `CSI 2 J` (ED 2, erase display) moves the contents of the
+    /// visible screen into the scrollback instead of discarding them.
+    /// Only applies to the primary screen.
+    fn erase_display_to_scrollback(&self) -> bool {
+        false
+    }
+
     /// The default unicode version to assume.
     /// This affects how the width of certain sequences is interpreted.
     /// At the time of writing, we default to 9 even though the current
