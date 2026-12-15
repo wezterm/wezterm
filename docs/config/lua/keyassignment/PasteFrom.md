@@ -9,6 +9,9 @@ Possible values for source are:
 * `Clipboard` - paste from the system clipboard
 * `PrimarySelection` - paste from the primary selection buffer
 
+On X11 and XWayland, WezTerm accepts up to 10 MiB of selection data per paste.
+The selection owner has 10 seconds to send the full response.
+
 ```lua
 local wezterm = require 'wezterm'
 local act = wezterm.action
