@@ -1710,6 +1710,56 @@ struct TranslateResults {
     text: String,
 }
 
+// UCKeyTranslate expects the high byte of Carbon EventModifiers,
+// not the high word of NSEventModifierFlags.
+fn carbon_modifier_key_state(flags: NSEventModifierFlags) -> u32 {
+    let mut modifier_key_state = 0u32;
+    for (appkit, carbon) in [
+        (NSEventModifierFlags::NSCommandKeyMask, 1 << 0),
+        (NSEventModifierFlags::NSShiftKeyMask, 1 << 1),
+        (NSEventModifierFlags::NSAlphaShiftKeyMask, 1 << 2),
+        (NSEventModifierFlags::NSAlternateKeyMask, 1 << 3),
+        (NSEventModifierFlags::NSControlKeyMask, 1 << 4),
+    ] {
+        if flags.contains(appkit) {
+            modifier_key_state |= carbon;
+        }
+    }
+    modifier_key_state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{carbon_modifier_key_state, NSEventModifierFlags};
+
+    #[test]
+    fn appkit_to_carbon_modifiers() {
+        use NSEventModifierFlags as Flags;
+
+        // Carbon's modifier byte is independent of the AppKit flag positions.
+        // In particular, Caps Lock must not be interpreted as Command.
+        for (flags, expected) in [
+            (Flags::empty(), 0),
+            (Flags::NSCommandKeyMask, 1),
+            (Flags::NSShiftKeyMask, 2),
+            (Flags::NSAlphaShiftKeyMask, 4),
+            (Flags::NSAlternateKeyMask, 8),
+            (Flags::NSControlKeyMask, 16),
+            (Flags::NSAlphaShiftKeyMask | Flags::NSShiftKeyMask, 6),
+            (
+                Flags::NSCommandKeyMask
+                    | Flags::NSShiftKeyMask
+                    | Flags::NSAlphaShiftKeyMask
+                    | Flags::NSAlternateKeyMask
+                    | Flags::NSControlKeyMask,
+                31,
+            ),
+        ] {
+            assert_eq!(carbon_modifier_key_state(flags), expected, "{flags:?}");
+        }
+    }
+}
+
 impl Keyboard {
     pub fn new() -> Self {
         let _kbd =
@@ -1738,7 +1788,7 @@ impl Keyboard {
             None => std::ptr::null(),
         };
 
-        let modifier_key_state: u32 = (params.modifier_flags.bits() >> 16) as u32 & 0xFF;
+        let modifier_key_state = carbon_modifier_key_state(params.modifier_flags);
 
         let kbd_type = unsafe { LMGetKbdType() } as _;
         #[allow(non_upper_case_globals)]
