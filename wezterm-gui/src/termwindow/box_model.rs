@@ -2,7 +2,7 @@
 
 use crate::color::LinearRgba;
 use crate::customglyph::{BlockKey, Poly};
-use crate::glyphcache::CachedGlyph;
+use crate::glyphcache::{CachedGlyph, GlyphRenderOptions};
 use crate::quad::{QuadImpl, QuadTrait, TripleLayerQuadAllocator, TripleLayerQuadAllocatorTrait};
 use crate::termwindow::{
     ColorEase, MouseCapture, RenderState, TermWindowNotif, UIItem, UIItemType,
@@ -635,10 +635,13 @@ impl super::TermWindow {
                         let glyph = glyph_cache.cached_glyph(
                             &info,
                             style,
-                            followed_by_space,
                             &element.font,
                             context.metrics,
-                            num_cells as u8,
+                            GlyphRenderOptions {
+                                num_cells: num_cells as u8,
+                                followed_by_space,
+                                scale: None,
+                            },
                         )?;
 
                         if let Some(texture) = glyph.texture.as_ref() {
