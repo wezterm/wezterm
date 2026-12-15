@@ -1819,7 +1819,7 @@ impl Inner {
                 modifier_flags,
                 dead_state,
                 ignore_dead_keys: false,
-                display: true,
+                display: false,
             })?;
 
             // If length == 0 it means that they double-pressed the dead key.
