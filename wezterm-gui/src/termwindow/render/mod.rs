@@ -473,8 +473,33 @@ impl crate::TermWindow {
         let width = sprite.coords.size.width;
         let height = sprite.coords.size.height;
 
-        let top_left = image.top_left();
-        let bottom_right = image.bottom_right();
+        let cell_width = params.render_metrics.cell_size.width as f32;
+        let cell_height = params.render_metrics.cell_size.height as f32;
+
+        let (top_left, bottom_right, left, top, right, bottom) = if image.fits_to_grid() {
+            match image.grid_fitted_tile((width as f32, height as f32), (cell_width, cell_height)) {
+                Some(tile) => (
+                    tile.top_left,
+                    tile.bottom_right,
+                    tile.left,
+                    tile.top,
+                    tile.right,
+                    tile.bottom,
+                ),
+                // The fitted image doesn't reach this cell
+                None => return Ok(()),
+            }
+        } else {
+            let (padding_left, padding_top, padding_right, padding_bottom) = image.padding();
+            (
+                image.top_left(),
+                image.bottom_right(),
+                padding_left as f32,
+                padding_top as f32,
+                cell_width + padding_left as f32 - padding_right as f32,
+                cell_height + padding_top as f32 - padding_bottom as f32,
+            )
+        };
 
         // We *could* call sprite.texture.to_texture_coords() here,
         // but since that takes integer pixel coordinates, we'd
@@ -496,22 +521,13 @@ impl crate::TermWindow {
         let texture_rect = TextureRect::new(origin, size);
 
         let mut quad = layers.allocate(layer_num)?;
-        let cell_width = params.render_metrics.cell_size.width as f32;
-        let cell_height = params.render_metrics.cell_size.height as f32;
         let pos_y = (self.dimensions.pixel_height as f32 / -2.) + params.top_pixel_y;
 
         let pos_x = (self.dimensions.pixel_width as f32 / -2.)
             + params.left_pixel_x
             + (cell_idx as f32 * cell_width);
 
-        let (padding_left, padding_top, padding_right, padding_bottom) = image.padding();
-
-        quad.set_position(
-            pos_x + padding_left as f32,
-            pos_y + padding_top as f32,
-            pos_x + cell_width + padding_left as f32 - padding_right as f32,
-            pos_y + cell_height + padding_top as f32 - padding_bottom as f32,
-        );
+        quad.set_position(pos_x + left, pos_y + top, pos_x + right, pos_y + bottom);
         quad.set_hsv(hsv);
         quad.set_fg_color(glyph_color);
         quad.set_texture(texture_rect);
