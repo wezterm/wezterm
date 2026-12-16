@@ -2111,6 +2111,22 @@ impl<'a> CSIParser<'a> {
                     bottom: OneBased::new(u32::MAX),
                 }),
             )),
+            [CsiParam::P(b';')] => Ok(self.advance_by(
+                1,
+                params,
+                CSI::Cursor(Cursor::SetTopAndBottomMargins {
+                    top: OneBased::new(1),
+                    bottom: OneBased::new(u32::MAX),
+                }),
+            )),
+            [a, CsiParam::P(b';')] => Ok(self.advance_by(
+                2,
+                params,
+                CSI::Cursor(Cursor::SetTopAndBottomMargins {
+                    top: OneBased::from_esc_param(a)?,
+                    bottom: OneBased::new(u32::MAX),
+                }),
+            )),
             [a, CsiParam::P(b';'), b] => Ok(self.advance_by(
                 3,
                 params,
@@ -2188,6 +2204,22 @@ impl<'a> CSIParser<'a> {
                 params,
                 CSI::Cursor(Cursor::SetLeftAndRightMargins {
                     left: OneBased::from_esc_param(p)?,
+                    right: OneBased::new(u32::MAX),
+                }),
+            )),
+            [CsiParam::P(b';')] => Ok(self.advance_by(
+                1,
+                params,
+                CSI::Cursor(Cursor::SetLeftAndRightMargins {
+                    left: OneBased::new(1),
+                    right: OneBased::new(u32::MAX),
+                }),
+            )),
+            [a, CsiParam::P(b';')] => Ok(self.advance_by(
+                2,
+                params,
+                CSI::Cursor(Cursor::SetLeftAndRightMargins {
+                    left: OneBased::from_esc_param(a)?,
                     right: OneBased::new(u32::MAX),
                 }),
             )),
