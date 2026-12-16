@@ -1,7 +1,9 @@
 # `CloseCurrentTab`
 
 Closes the current tab, terminating all contained panes.  If that was the last
-tab, closes that window.  If that was the last window, wezterm terminates.
+tab, closes that window.  If that was the last window, wezterm terminates,
+unless [last_tab_close_behavior](../config/last_tab_close_behavior.md) is set
+to `"SpawnNewTab"`, in which case a new tab replaces it.
 
 ```lua
 config.keys = {

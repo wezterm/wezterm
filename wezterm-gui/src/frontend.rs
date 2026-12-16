@@ -5,17 +5,26 @@ use crate::TermWindow;
 use ::window::*;
 use anyhow::{Context, Error};
 use config::keyassignment::{KeyAssignment, SpawnCommand};
-use config::{ConfigSubscription, NotificationHandling};
+use config::{ConfigSubscription, LastTabCloseBehavior, NotificationHandling};
+use mux::activity::Activity;
 use mux::client::ClientId;
 use mux::window::WindowId as MuxWindowId;
 use mux::{Mux, MuxNotification};
 use promise::{Future, Promise};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use wezterm_term::{Alert, ClipboardSelection};
 use wezterm_toast_notification::*;
+
+/// `last_tab_close_behavior = 'SpawnNewTab'` gives up (and closes the
+/// window as usual) if it has already respawned this many times...
+const RESPAWN_BURST_LIMIT: usize = 3;
+/// ...within this interval; that indicates a `default_prog` that exits
+/// immediately.
+const RESPAWN_BURST_WINDOW: Duration = Duration::from_secs(2);
 
 pub struct GuiFrontEnd {
     connection: Rc<Connection>,
@@ -24,6 +33,7 @@ pub struct GuiFrontEnd {
     known_windows: RefCell<BTreeMap<Window, MuxWindowId>>,
     client_id: Arc<ClientId>,
     config_subscription: RefCell<Option<ConfigSubscription>>,
+    respawn_history: RefCell<HashMap<MuxWindowId, VecDeque<Instant>>>,
 }
 
 impl Drop for GuiFrontEnd {
@@ -47,6 +57,7 @@ impl GuiFrontEnd {
             known_windows: RefCell::new(BTreeMap::new()),
             client_id: client_id.clone(),
             config_subscription: RefCell::new(None),
+            respawn_history: RefCell::new(HashMap::new()),
         });
 
         mux.subscribe(move |n| {
@@ -220,6 +231,7 @@ impl GuiFrontEnd {
             }
             true
         });
+        mux.set_last_window_hook(Some(Box::new(Self::last_window_hook)));
         // Re-evaluate the config so that folks that are using
         // `wezterm.gui.get_appearance()` can have that take effect
         // before any windows are created
@@ -230,6 +242,46 @@ impl GuiFrontEnd {
         crate::commands::CommandDef::recreate_menubar(&config::configuration());
 
         Ok(front_end)
+    }
+
+    /// Returns true when the last window should be kept and repopulated with
+    /// a fresh tab, or closed for good.
+    fn last_window_hook(mux_window_id: MuxWindowId) -> bool {
+        let config = config::configuration();
+        // quit_when_all_windows_are_closed cannot be used:
+        // the window is never torn down on this path.
+        if config.last_tab_close_behavior != LastTabCloseBehavior::SpawnNewTab {
+            return false;
+        }
+        let Some(fe) = try_front_end() else {
+            return false;
+        };
+        if fe.is_switching_workspace() {
+            return false;
+        }
+        let Some(gui_win) = fe.gui_window_for_mux_window(mux_window_id) else {
+            return false;
+        };
+
+        {
+            let mut history = fe.respawn_history.borrow_mut();
+            let history = history.entry(mux_window_id).or_default();
+            let now = Instant::now();
+            history.retain(|&when| now.duration_since(when) < RESPAWN_BURST_WINDOW);
+            if history.len() >= RESPAWN_BURST_LIMIT {
+                log::warn!("last_tab_close_behavior: shell keeps exiting immediately; giving up");
+                return false;
+            }
+            history.push_back(now);
+        }
+
+        let activity = Activity::new();
+        gui_win
+            .window
+            .notify(TermWindowNotif::Apply(Box::new(move |tw| {
+                tw.respawn_last_tab(activity)
+            })));
+        true
     }
 
     fn app_event_handler(event: ApplicationEvent) {
@@ -412,6 +464,7 @@ impl GuiFrontEnd {
                 // we no longer need this one!
                 window.close();
                 front_end().spawned_mux_window.borrow_mut().remove(&old_id);
+                self.respawn_history.borrow_mut().remove(&old_id);
             }
         }
 
@@ -479,7 +532,9 @@ impl GuiFrontEnd {
     }
 
     pub fn forget_known_window(&self, window: &Window) {
-        self.known_windows.borrow_mut().remove(window);
+        if let Some(mux_window_id) = self.known_windows.borrow_mut().remove(window) {
+            self.respawn_history.borrow_mut().remove(&mux_window_id);
+        }
         if !self.is_switching_workspace() {
             self.reconcile_workspace();
         }

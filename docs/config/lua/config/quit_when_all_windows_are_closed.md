@@ -7,3 +7,7 @@ the default behavior.
 
 When set to `false`, wezterm will continue running.
 
+Either way, the last window is destroyed once its last tab goes away. To keep
+that window open with a fresh tab instead, see
+[last_tab_close_behavior](last_tab_close_behavior.md).
+

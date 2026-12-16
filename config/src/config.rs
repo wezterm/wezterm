@@ -824,6 +824,12 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub quit_when_all_windows_are_closed: bool,
 
+    #[dynamic(default)]
+    pub last_tab_close_behavior: LastTabCloseBehavior,
+
+    #[dynamic(default)]
+    pub last_tab_close_spawn_domain: LastTabCloseSpawnDomain,
+
     #[dynamic(default = "default_true")]
     pub warn_about_missing_glyphs: bool,
 
@@ -2078,6 +2084,26 @@ pub enum ExitBehavior {
     CloseOnCleanExit,
     /// Hold the pane until it is explicitly closed
     Hold,
+}
+
+/// What to do when the last tab of the last window goes away
+#[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LastTabCloseBehavior {
+    /// Close the window
+    #[default]
+    Quit,
+    /// Keep the window and spawn a new tab in it
+    SpawnNewTab,
+}
+
+/// Where `LastTabCloseBehavior::SpawnNewTab` spawns the replacement tab
+#[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LastTabCloseSpawnDomain {
+    /// `default_domain` with `default_prog` and `default_cwd`, like a fresh launch
+    #[default]
+    DefaultDomain,
+    /// Same domain and working directory as the pane that just closed
+    ClosedPaneDomain,
 }
 
 #[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
