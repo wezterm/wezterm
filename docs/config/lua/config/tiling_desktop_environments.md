@@ -18,12 +18,20 @@ config.tiling_desktop_environments = {
 }
 ```
 
-{{since('dev')}}
+{{since('20240127-113634-bbcac864')}}
 
 The following additional entries are now part of the default value of
 `tiling_desktop_environments`:
 
- *  '"X11 awesome"'
+ * `'X11 awesome'`
+
+{{since('nightly')}}
+
+The following additional entries are now part of the default value of
+`tiling_desktop_environments`:
+
+ * `'X11 Qtile'`
+ * `'X11 xmonad'`
 
 The environment name can be found in the debug overlay which you can show via
 the [ShowDebugOverlay](../keyassignment/ShowDebugOverlay.md) key assignment.
