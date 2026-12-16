@@ -30,10 +30,6 @@ Possible Modifier labels are:
  * `ALT`, `OPT`, `META` - these are all equivalent: on macOS the `Option` key,
    on other systems the `Alt` or `Meta` key.  Left and right are equivalent.
  * `LEADER` - a special modal modifier state managed by `wezterm`. See [Leader Key](#leader-key) for more information.
- * `VoidSymbol` - This keycode is emitted in special cases where the original
-   function of the key has been removed. Such as in Linux and using `setxkbmap`.
-   `setxkbmap -option caps:none`. The `CapsLock` will no longer function as
-   before in all applications, instead emitting `VoidSymbol`.
 
 You can combine modifiers using the `|` symbol (eg: `"CMD|CTRL"`).
 
@@ -159,11 +155,12 @@ config.keys = {
 
 {{since('20210814-124438-54e29167')}}
 
-On X11 systems, If you decide to change certain keys on the keyboard to
-`VoidSymbol` (like `CapsLock`), then you can utilize it as a `LEADER` or any
-other part of key bindings. The following example now uses `VoidSymbol` and
-uses `CapsLock` as a `LEADER` without it affecting the shift / capital state as
-long as you have `setxkbmap -option caps:none` configured.
+`VoidSymbol` is a keycode. Use it in the `key` field of a binding, including
+when configuring a [leader key](#leader-key). Leave `mods` empty if the binding
+requires no modifiers.
+
+On X11, `setxkbmap -option caps:none` can make Caps Lock emit `VoidSymbol`. The
+following example uses that key as a leader.
 
 ```lua
 -- timeout_milliseconds defaults to 1000 and can be omitted
