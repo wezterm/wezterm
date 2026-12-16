@@ -980,7 +980,7 @@ pub struct SerializedLines {
 }
 
 impl SerializedLines {
-    /// Reconsitute hyperlinks or other attributes that were decomposed for
+    /// Reconstitute hyperlinks or other attributes that were decomposed for
     /// serialization, and return the line data.
     pub fn extract_data(self) -> (Vec<(StableRowIndex, Line)>, Vec<SerializedImageCell>) {
         let lines = if self.hyperlinks.is_empty() {
