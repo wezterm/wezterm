@@ -189,7 +189,7 @@ impl CommandBuilderFrag {
             if let Some(cwd) = self.cwd.clone() {
                 builder.cwd(cwd);
             }
-            (Some(builder), None)
+            (Some(builder), self.cwd.clone())
         } else {
             (None, self.cwd.clone())
         }
