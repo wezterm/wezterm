@@ -1303,4 +1303,35 @@ mod test {
 "
         );
     }
+
+    /// Querying all 256 palette entries in a single OSC 4 sequence produces
+    /// 513 semicolon-separated parameters and must not be truncated.
+    #[test]
+    fn osc4_query_all_256_colors() {
+        use crate::osc::{ChangeColorPair, ColorOrQuery};
+
+        let mut seq = String::from("\x1b]4");
+        for idx in 0..=255u8 {
+            seq.push_str(&format!(";{};?", idx));
+        }
+        seq.push_str("\x1b\\");
+
+        let mut p = Parser::new();
+        let actions = p.parse_as_vec(seq.as_bytes());
+        let expected: Vec<ChangeColorPair> = (0..=255u8)
+            .map(|palette_index| ChangeColorPair {
+                palette_index,
+                color: ColorOrQuery::Query,
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            vec![
+                Action::OperatingSystemCommand(Box::new(
+                    OperatingSystemCommand::ChangeColorNumber(expected),
+                )),
+                Action::Esc(Esc::Code(EscCode::StringTerminator)),
+            ]
+        );
+    }
 }
