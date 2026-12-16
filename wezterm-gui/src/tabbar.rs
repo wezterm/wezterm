@@ -297,12 +297,6 @@ fn compute_tab_title(
     }
 }
 
-fn is_tab_hover(mouse_x: Option<usize>, x: usize, tab_title_len: usize) -> bool {
-    return mouse_x
-        .map(|mouse_x| mouse_x >= x && mouse_x < x + tab_title_len)
-        .unwrap_or(false);
-}
-
 impl TabBarState {
     pub fn default() -> Self {
         Self {
@@ -330,7 +324,7 @@ impl TabBarState {
     }
 
     fn integrated_title_buttons(
-        mouse_x: Option<usize>,
+        hovered: Option<&TabBarItem>,
         x: &mut usize,
         config: &ConfigHandle,
         items: &mut Vec<TabEntry>,
@@ -372,10 +366,9 @@ impl TabBarState {
 
         for button in &config.integrated_title_buttons {
             use IntegratedTitleButton as Button;
+            let hover = hovered == Some(&TabBarItem::WindowButton(*button));
             let title = match button {
                 Button::Hide => {
-                    let hover = is_tab_hover(mouse_x, *x, window_hide_hover.len());
-
                     if hover {
                         &window_hide_hover
                     } else {
@@ -383,8 +376,6 @@ impl TabBarState {
                     }
                 }
                 Button::Maximize => {
-                    let hover = is_tab_hover(mouse_x, *x, window_maximize_hover.len());
-
                     if hover {
                         &window_maximize_hover
                     } else {
@@ -392,8 +383,6 @@ impl TabBarState {
                     }
                 }
                 Button::Close => {
-                    let hover = is_tab_hover(mouse_x, *x, window_close_hover.len());
-
                     if hover {
                         &window_close_hover
                     } else {
@@ -417,12 +406,13 @@ impl TabBarState {
     }
 
     /// Build a new tab bar from the current state
-    /// mouse_x is some if the mouse is on the same row as the tab bar.
+    /// hovered is the tab bar item under the mouse, as resolved by
+    /// UI item hit testing, or None if the mouse isn't over the tab bar.
     /// title_width is the total number of cell columns in the window.
     /// window allows access to the tabs associated with the window.
     pub fn new(
         title_width: usize,
-        mouse_x: Option<usize>,
+        hovered: Option<&TabBarItem>,
         tab_info: &[TabInformation],
         pane_info: &[PaneInformation],
         colors: Option<&TabBarColors>,
@@ -528,7 +518,7 @@ impl TabBarState {
             && config.integrated_title_button_style != IntegratedTitleButtonStyle::MacOsNative
             && config.integrated_title_button_alignment == IntegratedTitleButtonAlignment::Left
         {
-            Self::integrated_title_buttons(mouse_x, &mut x, config, &mut items, &mut line, &colors);
+            Self::integrated_title_buttons(hovered, &mut x, config, &mut items, &mut line, &colors);
         }
 
         let left_status_line = parse_status_text(left_status, black_cell.attrs().clone());
@@ -543,10 +533,10 @@ impl TabBarState {
             line.append_line(left_status_line, SEQ_ZERO);
         }
 
-        for (tab_idx, tab_title) in tab_titles.iter().enumerate() {
-            let tab_title_len = tab_title.len.min(tab_width_max);
+        for tab_idx in 0..tab_titles.len() {
             let active = tab_idx == active_tab_no;
-            let hover = !active && is_tab_hover(mouse_x, x, tab_title_len);
+            // Only inactive tabs show hover state
+            let hover = !active && hovered == Some(&TabBarItem::Tab { tab_idx, active });
 
             // Recompute the title so that it factors in both the hover state
             // and the adjusted maximum tab width based on available space.
@@ -601,7 +591,7 @@ impl TabBarState {
 
         // New tab button
         if config.show_new_tab_button_in_tab_bar {
-            let hover = is_tab_hover(mouse_x, x, new_tab_hover.len());
+            let hover = hovered == Some(&TabBarItem::NewTabButton);
 
             let new_tab_button = if hover { &new_tab_hover } else { &new_tab };
 
@@ -693,7 +683,7 @@ impl TabBarState {
             && config.integrated_title_button_alignment == IntegratedTitleButtonAlignment::Right
         {
             x = title_width;
-            Self::integrated_title_buttons(mouse_x, &mut x, config, &mut items, &mut line, &colors);
+            Self::integrated_title_buttons(hovered, &mut x, config, &mut items, &mut line, &colors);
         }
 
         Self {
