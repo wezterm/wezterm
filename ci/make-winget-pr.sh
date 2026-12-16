@@ -74,13 +74,13 @@ if [ "$channel" = "nightly" ]; then
   fork_owner=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]([^/]+)/.*$#\1#')
   open_pr=$(gh pr list -R "$upstream_repo" --state open --head "$branch" \
     --json number,headRepositoryOwner \
-    --jq ".[] | select(.headRepositoryOwner.login == \"${fork_owner}\") | .number" | head -n1)
+    --jq "[.[] | select(.headRepositoryOwner.login == \"${fork_owner}\") | .number] | first // empty")
 
   if git grep -q -i "InstallerSha256: ${exehash}" upstream/master -- "$package_dir"; then
     echo "winget-pkgs already has the current nightly hash; nothing to do"
     if [ -n "$open_pr" ]; then
-      gh pr close "$open_pr" -R "$upstream_repo" --delete-branch \
-        --comment "Superseded: winget-pkgs already has the current nightly installer hash."
+      gh pr close "$open_pr" -R "$upstream_repo" \
+        --comment "Superseded: winget-pkgs already has the current nightly installer hash." || true
     fi
     exit 0
   fi
@@ -93,11 +93,11 @@ if [ "$channel" = "nightly" ]; then
     --json number,headRepositoryOwner,headRefName \
     --jq ".[] | select((.headRepositoryOwner.login + \":\" + .headRefName) != \"${fork_owner}:${branch}\") | .number")
   for pr in $other_prs; do
-    if gh pr diff "$pr" -R "$upstream_repo" | grep -q -i "^+.*InstallerSha256: ${exehash}"; then
+    if gh pr diff "$pr" -R "$upstream_repo" | grep -i "^+.*InstallerSha256: ${exehash}" >/dev/null; then
       echo "open PR #${pr} already has the current nightly hash; nothing to do"
       if [ -n "$open_pr" ]; then
-        gh pr close "$open_pr" -R "$upstream_repo" --delete-branch \
-          --comment "Superseded by #${pr}, which already has the current nightly installer hash."
+        gh pr close "$open_pr" -R "$upstream_repo" \
+          --comment "Superseded by #${pr}, which already has the current nightly installer hash." || true
       fi
       exit 0
     fi
