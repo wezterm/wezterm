@@ -124,37 +124,36 @@ config.font_rules = {
 }
 ```
 
-Here's another example combining `FiraCode` with `Victor Mono`, using `Victor Mono` only for italics:
+This example uses Fira Code for regular text. For italics, it tries Victor Mono
+first, then JetBrains Mono. The second argument to
+[wezterm.font_with_fallback](../wezterm/font_with_fallback.md) applies the same
+style and weight to each family in the list.
 
 ```lua
-config.font = wezterm.font { family = 'FiraCode' }
+config.font = wezterm.font 'Fira Code'
+
+local function italic_font(weight)
+  return wezterm.font_with_fallback(
+    { 'Victor Mono', 'JetBrains Mono' },
+    { style = 'Italic', weight = weight }
+  )
+end
 
 config.font_rules = {
   {
     intensity = 'Bold',
     italic = true,
-    font = wezterm.font {
-      family = 'VictorMono',
-      weight = 'Bold',
-      style = 'Italic',
-    },
+    font = italic_font 'Bold',
   },
   {
-    italic = true,
     intensity = 'Half',
-    font = wezterm.font {
-      family = 'VictorMono',
-      weight = 'DemiBold',
-      style = 'Italic',
-    },
+    italic = true,
+    font = italic_font 'DemiBold',
   },
   {
-    italic = true,
     intensity = 'Normal',
-    font = wezterm.font {
-      family = 'VictorMono',
-      style = 'Italic',
-    },
+    italic = true,
+    font = italic_font 'Regular',
   },
 }
 ```
