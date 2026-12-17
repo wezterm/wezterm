@@ -2297,7 +2297,10 @@ impl WindowView {
             unsafe {
                 let current_options: NSApplicationPresentationOptions =
                     msg_send![current_app, presentationOptions];
-                if current_options != target_options {
+                let in_native_full_screen = current_options.contains(
+                    NSApplicationPresentationOptions::NSApplicationPresentationFullScreen,
+                );
+                if !in_native_full_screen && current_options != target_options {
                     current_app.setPresentationOptions_(target_options);
                 }
             }
