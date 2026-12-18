@@ -237,8 +237,17 @@ built-in color scheme.
 ### Defining a Color Scheme in a separate file
 
 If you'd like to factor your color schemes out into separate files, you
-can create a [TOML format](https://toml.io/en/) file with a `[colors]` section; take a look at [one of
-the available color schemes for an example](https://github.com/wezterm/wezterm/tree/main/config/src/scheme_data.rs).
+can create a [TOML format](https://toml.io/en/) file with a `[colors]` section.
+For example, save the following as `My Scheme.toml`:
+
+```toml
+[colors]
+foreground = "#d8d8d8"
+background = "#181818"
+ansi = [ "#181818", "#ab4642", "#a1b56c", "#f7ca88", "#7cafc2", "#ba8baf", "#86c1b9", "#d8d8d8" ]
+```
+
+Set `config.color_scheme = 'My Scheme'` in your `wezterm.lua` to select it.
 
 It is recommended that you place your custom scheme in a directory
 named `$HOME/.config/wezterm/colors` if you're on a POSIX system.
