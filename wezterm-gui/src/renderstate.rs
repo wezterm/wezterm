@@ -191,9 +191,7 @@ pub struct MappedQuads<'a> {
 }
 
 pub struct WebGpuMappedVertexBuffer {
-    mapping: wgpu::BufferViewMut<'static>,
-    // Owner mapping, must be dropped after mapping
-    _slice: wgpu::BufferSlice<'static>,
+    mapping: wgpu::BufferViewMut,
 }
 
 pub struct WebGpuVertexBuffer {
@@ -224,14 +222,10 @@ impl WebGpuVertexBuffer {
     }
 
     pub fn map(&self) -> WebGpuMappedVertexBuffer {
-        unsafe {
-            let slice = self.buf.slice(..).extend_lifetime();
-            let mapping = slice.get_mapped_range_mut();
-
-            WebGpuMappedVertexBuffer {
-                mapping,
-                _slice: slice,
-            }
+        // Since wgpu 27, BufferViewMut owns a reference to the buffer
+        // rather than borrowing the slice, so it can be stored directly.
+        WebGpuMappedVertexBuffer {
+            mapping: self.buf.slice(..).get_mapped_range_mut(),
         }
     }
 
@@ -352,13 +346,6 @@ unsafe impl<'a, T: 'static> ExtendStatic for Ref<'a, T> {
 
 unsafe impl<'a, T: 'static> ExtendStatic for RefMut<'a, T> {
     type T = RefMut<'static, T>;
-    unsafe fn extend_lifetime(self) -> Self::T {
-        std::mem::transmute(self)
-    }
-}
-
-unsafe impl<'a> ExtendStatic for wgpu::BufferSlice<'a> {
-    type T = wgpu::BufferSlice<'static>;
     unsafe fn extend_lifetime(self) -> Self::T {
         std::mem::transmute(self)
     }
