@@ -280,6 +280,15 @@ pub struct Config {
     #[dynamic(default = "default_hyperlink_rules")]
     pub hyperlink_rules: Vec<hyperlink::Rule>,
 
+    /// When hovering over an implicit hyperlink (one produced by
+    /// `hyperlink_rules`) that runs up to the right edge of the terminal
+    /// and continues at the start of the next line after a hard newline,
+    /// also highlight that continuation (and vice versa). This helps with
+    /// applications that wrap long lines themselves instead of relying on
+    /// the terminal's soft wrapping.
+    #[dynamic(default)]
+    pub highlight_hard_wrapped_hyperlinks: bool,
+
     /// What to set the TERM variable to
     #[dynamic(default = "default_term")]
     pub term: String,

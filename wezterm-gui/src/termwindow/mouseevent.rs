@@ -826,6 +826,19 @@ impl super::TermWindow {
             (_, rhs) => {
                 // We're hovering over a different URL, so invalidate and repaint
                 // so that we render the underline correctly
+                self.current_highlight_continuations = match rhs.as_ref() {
+                    Some(link)
+                        if self.config.highlight_hard_wrapped_hyperlinks && link.is_implicit() =>
+                    {
+                        hard_wrapped_continuations(
+                            &pane,
+                            stable_row,
+                            link,
+                            &self.config.hyperlink_rules,
+                        )
+                    }
+                    _ => vec![],
+                };
                 self.current_highlight = rhs;
                 context.invalidate();
             }
@@ -1054,5 +1067,202 @@ fn mouse_press_to_tmb(press: &MousePress) -> TMB {
         MousePress::Left => TMB::Left,
         MousePress::Right => TMB::Right,
         MousePress::Middle => TMB::Middle,
+    }
+}
+
+/// How many lines above and below the hovered line are examined when
+/// following a hyperlink across hard line wraps.
+const MAX_HARD_WRAP_LINES: StableRowIndex = 8;
+
+/// Returns the implicit hyperlinks on the lines around `row` that continue
+/// `link` across hard line wraps; see `highlight_hard_wrapped_hyperlinks`.
+fn hard_wrapped_continuations(
+    pane: &Arc<dyn Pane>,
+    row: StableRowIndex,
+    link: &Arc<Hyperlink>,
+    rules: &[termwiz::hyperlink::Rule],
+) -> Vec<Arc<Hyperlink>> {
+    let range = row.saturating_sub(MAX_HARD_WRAP_LINES)..row + MAX_HARD_WRAP_LINES + 1;
+    pane.apply_hyperlinks(range.clone(), rules);
+    let (first_row, lines) = pane.get_lines(range);
+    let cols = pane.get_dimensions().cols;
+    let idx: Result<usize, _> = (row - first_row).try_into();
+    match idx {
+        Ok(idx) if idx < lines.len() => continuations_in_lines(&lines, idx, link, cols),
+        _ => vec![],
+    }
+}
+
+/// The first and last non-blank cells of a line, as
+/// (start column, end column (exclusive), hyperlink).
+fn line_edges(
+    line: &Line,
+) -> Option<(
+    (usize, Option<Arc<Hyperlink>>),
+    (usize, Option<Arc<Hyperlink>>),
+)> {
+    let mut first = None;
+    let mut last = None;
+    for cell in line.visible_cells() {
+        if cell.str().trim().is_empty() {
+            continue;
+        }
+        let link = cell.attrs().hyperlink().cloned();
+        if first.is_none() {
+            first = Some((cell.cell_index(), link.clone()));
+        }
+        last = Some((cell.cell_index() + cell.width(), link));
+    }
+    Some((first?, last?))
+}
+
+fn is_link(candidate: &Option<Arc<Hyperlink>>, link: &Arc<Hyperlink>) -> bool {
+    candidate
+        .as_ref()
+        .map(|c| Arc::ptr_eq(c, link))
+        .unwrap_or(false)
+}
+
+/// Core of `hard_wrapped_continuations`, working on a slice of lines where
+/// `idx` is the index of the hovered line and `cols` the terminal width.
+///
+/// A link is considered to continue on the next line when it is the last
+/// non-blank text on its line and reaches the right edge of the terminal
+/// (allowing one column of slack for a double-width character that did not
+/// fit), and the first non-blank text on the next line is another implicit
+/// hyperlink. Requiring the right edge keeps unrelated links that merely sit
+/// on consecutive lines (eg: a list of URLs) apart.
+fn continuations_in_lines(
+    lines: &[Line],
+    idx: usize,
+    link: &Arc<Hyperlink>,
+    cols: usize,
+) -> Vec<Arc<Hyperlink>> {
+    let reaches_right_edge = |line: &Line, link: &Arc<Hyperlink>| -> bool {
+        match line_edges(line) {
+            Some((_, (end, last_link))) => is_link(&last_link, link) && end + 1 >= cols,
+            None => false,
+        }
+    };
+
+    let mut result = vec![];
+
+    // Follow the link downwards
+    let mut current = Arc::clone(link);
+    let mut i = idx;
+    while i + 1 < lines.len() && reaches_right_edge(&lines[i], &current) {
+        match line_edges(&lines[i + 1]) {
+            Some(((_, Some(next)), _)) if next.is_implicit() && !Arc::ptr_eq(&next, &current) => {
+                result.push(Arc::clone(&next));
+                current = next;
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+
+    // Follow the link upwards
+    let mut current = Arc::clone(link);
+    let mut i = idx;
+    while i > 0 {
+        let starts_line = match line_edges(&lines[i]) {
+            Some(((_, first_link), _)) => is_link(&first_link, &current),
+            None => false,
+        };
+        if !starts_line {
+            break;
+        }
+        match line_edges(&lines[i - 1]) {
+            Some((_, (_, Some(prev))))
+                if prev.is_implicit()
+                    && !Arc::ptr_eq(&prev, &current)
+                    && reaches_right_edge(&lines[i - 1], &prev) =>
+            {
+                result.push(Arc::clone(&prev));
+                current = prev;
+                i -= 1;
+            }
+            _ => break,
+        }
+    }
+
+    result
+}
+
+#[cfg(test)]
+mod hard_wrap_test {
+    use super::*;
+    use termwiz::cell::CellAttributes;
+    use termwiz::hyperlink::Rule;
+    use termwiz::surface::SEQ_ZERO;
+
+    const COLS: usize = 20;
+
+    fn lines(text: &[&str]) -> Vec<Line> {
+        let rules = vec![Rule::new(r"[/\w.-]{3,}", "$0").unwrap()];
+        text.iter()
+            .map(|t| {
+                let mut line = Line::from_text(t, &CellAttributes::default(), SEQ_ZERO, None);
+                line.scan_and_create_hyperlinks(&rules);
+                line
+            })
+            .collect()
+    }
+
+    fn link_at(line: &Line, col: usize) -> Arc<Hyperlink> {
+        line.get_cell(col)
+            .and_then(|c| c.attrs().hyperlink().cloned())
+            .expect("a hyperlink at that column")
+    }
+
+    fn uris(links: &[Arc<Hyperlink>]) -> Vec<&str> {
+        links.iter().map(|l| l.uri()).collect()
+    }
+
+    #[test]
+    fn follows_wrap_both_ways() {
+        // Width 20: the first line is filled to the right edge.
+        let l = lines(&["see /tmp/abcdefghijk", "  lmn/pic.png", "next"]);
+        let head = link_at(&l[0], 4);
+        let tail = link_at(&l[1], 2);
+        assert_eq!(
+            uris(&continuations_in_lines(&l, 0, &head, COLS)),
+            vec!["lmn/pic.png"]
+        );
+        assert_eq!(
+            uris(&continuations_in_lines(&l, 1, &tail, COLS)),
+            vec!["/tmp/abcdefghijk"]
+        );
+    }
+
+    #[test]
+    fn ignores_links_that_do_not_reach_the_edge() {
+        let l = lines(&["/tmp/a.png", "/tmp/b.png"]);
+        let first = link_at(&l[0], 0);
+        assert!(continuations_in_lines(&l, 0, &first, COLS).is_empty());
+        let second = link_at(&l[1], 0);
+        assert!(continuations_in_lines(&l, 1, &second, COLS).is_empty());
+    }
+
+    #[test]
+    fn ignores_text_after_or_before_the_link() {
+        // The next line starts with plain text, so it is not a continuation.
+        let l = lines(&["see /tmp/abcdefghijk", "is done", "  x.png"]);
+        let head = link_at(&l[0], 4);
+        assert!(continuations_in_lines(&l, 0, &head, COLS).is_empty());
+        // The link does not start its line, so it does not continue upwards.
+        let l = lines(&["see /tmp/abcdefghijk", "ok x/pic.png"]);
+        let tail = link_at(&l[1], 3);
+        assert!(continuations_in_lines(&l, 1, &tail, COLS).is_empty());
+    }
+
+    #[test]
+    fn follows_more_than_two_lines() {
+        let l = lines(&["/tmp/aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbb", "c/pic.png"]);
+        let middle = link_at(&l[1], 0);
+        let found = continuations_in_lines(&l, 1, &middle, COLS);
+        let mut got = uris(&found);
+        got.sort();
+        assert_eq!(got, vec!["/tmp/aaaaaaaaaaaaaaa", "c/pic.png"]);
     }
 }
