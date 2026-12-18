@@ -238,6 +238,10 @@ pub struct Config {
     #[dynamic(default)]
     pub exit_behavior_messaging: ExitBehaviorMessaging,
 
+    /// Behavior when entering Copy Mode ("Live" or "Freeze")
+    #[dynamic(default)]
+    pub copy_mode_behavior: CopyModeBehavior,
+
     #[dynamic(default = "default_clean_exits")]
     pub clean_exit_codes: Vec<u32>,
 
@@ -2089,6 +2093,17 @@ pub enum ExitBehaviorMessaging {
     None,
 }
 
+/// Behavior when entering Copy Mode
+#[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CopyModeBehavior {
+    /// Keep displaying live pane updates in Copy Mode (default).
+    #[default]
+    Live,
+    /// Snapshot the pane on entering Copy Mode (kitty-style), freezing screen
+    /// updates until Copy Mode exits.
+    Freeze,
+}
+
 #[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq)]
 pub enum DroppedFileQuoting {
     /// No quoting is performed, the file name is passed through as-is
@@ -2234,4 +2249,25 @@ fn default_macos_forward_mods() -> Modifiers {
 
 fn default_colr_rasterizer() -> FontRasterizerSelection {
     FontRasterizerSelection::Harfbuzz
+}
+
+#[cfg(test)]
+mod copy_mode_behavior_tests {
+    use super::*;
+    use wezterm_dynamic::{FromDynamic, FromDynamicOptions, Value};
+
+    #[test]
+    fn copy_mode_behavior_defaults_to_live_and_parses_variants() {
+        assert_eq!(Config::default().copy_mode_behavior, CopyModeBehavior::Live);
+
+        let opts = FromDynamicOptions::default();
+        assert_eq!(
+            CopyModeBehavior::from_dynamic(&Value::String("Live".to_string()), opts).unwrap(),
+            CopyModeBehavior::Live
+        );
+        assert_eq!(
+            CopyModeBehavior::from_dynamic(&Value::String("Freeze".to_string()), opts).unwrap(),
+            CopyModeBehavior::Freeze
+        );
+    }
 }
