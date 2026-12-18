@@ -1668,6 +1668,8 @@ impl KeyEvent {
         const LEFT_ALT_PRESSED: usize = 0x02;
         const LEFT_CTRL_PRESSED: usize = 0x08;
         const RIGHT_CTRL_PRESSED: usize = 0x04;
+        const NUMLOCK_ON: usize = 0x20;
+        const CAPSLOCK_ON: usize = 0x80;
 
         if self
             .modifiers
@@ -1694,6 +1696,12 @@ impl KeyEvent {
         }
         if self.modifiers.contains(Modifiers::ENHANCED_KEY) {
             control_key_state |= ENHANCED_KEY;
+        }
+        if self.leds.contains(KeyboardLedStatus::NUM_LOCK) {
+            control_key_state |= NUMLOCK_ON;
+        }
+        if self.leds.contains(KeyboardLedStatus::CAPS_LOCK) {
+            control_key_state |= CAPSLOCK_ON;
         }
 
         let key_down = if self.key_is_down { 1 } else { 0 };
@@ -2315,6 +2323,88 @@ impl Default for UIKeyCapRendering {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(windows)]
+    fn win32_key(
+        key: KeyCode,
+        vkey: u32,
+        scan_code: u32,
+        modifiers: Modifiers,
+        leds: KeyboardLedStatus,
+    ) -> KeyEvent {
+        KeyEvent {
+            key: key.clone(),
+            modifiers,
+            leds,
+            repeat_count: 1,
+            key_is_down: true,
+            raw: Some(RawKeyEvent {
+                key,
+                modifiers,
+                leds,
+                phys_code: None,
+                raw_code: vkey,
+                scan_code,
+                repeat_count: 1,
+                key_is_down: true,
+                handled: Handled::new(),
+            }),
+            win32_uni_char: None,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encode_win32_input_mode_lock_state() {
+        // Caps Lock on, A: conhost reports CAPSLOCK_ON (0x80)
+        assert_eq!(
+            win32_key(
+                KeyCode::Char('A'),
+                0x41,
+                30,
+                Modifiers::NONE,
+                KeyboardLedStatus::CAPS_LOCK
+            )
+            .encode_win32_input_mode(),
+            Some("\x1b[65;30;65;1;128;1_".to_string())
+        );
+        // Num Lock on, keypad 8: NUMLOCK_ON (0x20)
+        assert_eq!(
+            win32_key(
+                KeyCode::Char('8'),
+                0x68,
+                72,
+                Modifiers::NONE,
+                KeyboardLedStatus::NUM_LOCK
+            )
+            .encode_win32_input_mode(),
+            Some("\x1b[104;72;56;1;32;1_".to_string())
+        );
+        // Both locks on, with Shift
+        assert_eq!(
+            win32_key(
+                KeyCode::Char('a'),
+                0x41,
+                30,
+                Modifiers::SHIFT,
+                KeyboardLedStatus::CAPS_LOCK | KeyboardLedStatus::NUM_LOCK
+            )
+            .encode_win32_input_mode(),
+            Some("\x1b[65;30;97;1;176;1_".to_string())
+        );
+        // No locks: state unchanged
+        assert_eq!(
+            win32_key(
+                KeyCode::Char('a'),
+                0x41,
+                30,
+                Modifiers::NONE,
+                KeyboardLedStatus::empty()
+            )
+            .encode_win32_input_mode(),
+            Some("\x1b[65;30;97;1;0;1_".to_string())
+        );
+    }
 
     #[test]
     fn encode_issue_3220() {
