@@ -659,7 +659,24 @@ impl Tab {
     /// intended direction, we take the pane that has the largest
     /// edge intersection.
     pub fn get_pane_direction(&self, direction: PaneDirection, ignore_zoom: bool) -> Option<usize> {
-        self.inner.lock().get_pane_direction(direction, ignore_zoom)
+        self.inner
+            .lock()
+            .get_pane_direction(None, direction, ignore_zoom)
+    }
+
+    /// Returns an adjacent pane in the specified direction, measured
+    /// from `pane_id` rather than from the active pane.
+    /// Returns None if `pane_id` is not in this tab or has no neighbor
+    /// in that direction.
+    pub fn get_pane_direction_from(
+        &self,
+        pane_id: PaneId,
+        direction: PaneDirection,
+        ignore_zoom: bool,
+    ) -> Option<usize> {
+        self.inner
+            .lock()
+            .get_pane_direction(Some(pane_id), direction, ignore_zoom)
     }
 
     pub fn prune_dead_panes(&self) -> bool {
@@ -1443,7 +1460,7 @@ impl TabInner {
             }
             self.toggle_zoom();
         }
-        if let Some(panel_idx) = self.get_pane_direction(direction, false) {
+        if let Some(panel_idx) = self.get_pane_direction(None, direction, false) {
             self.set_active_idx(panel_idx);
         }
         let mux = Mux::get();
@@ -1452,35 +1469,47 @@ impl TabInner {
         }
     }
 
-    fn get_pane_direction(&mut self, direction: PaneDirection, ignore_zoom: bool) -> Option<usize> {
+    /// Finds the pane adjacent to `from` in `direction`, or to the active
+    /// pane when `from` is None.
+    fn get_pane_direction(
+        &mut self,
+        from: Option<PaneId>,
+        direction: PaneDirection,
+        ignore_zoom: bool,
+    ) -> Option<usize> {
         let panes = if ignore_zoom {
             self.iter_panes_ignoring_zoom()
         } else {
             self.iter_panes()
         };
 
-        let active = match panes.iter().find(|pane| pane.is_active) {
-            Some(p) => p,
-            None => {
-                // No active pane somehow...
-                return Some(0);
-            }
+        let origin = match from {
+            // An explicit pane that isn't in this tab has no neighbors;
+            // don't fall back to the active pane.
+            Some(pane_id) => panes.iter().find(|p| p.pane.pane_id() == pane_id)?,
+            None => match panes.iter().find(|pane| pane.is_active) {
+                Some(p) => p,
+                None => {
+                    // No active pane somehow...
+                    return Some(0);
+                }
+            },
         };
 
         if matches!(direction, PaneDirection::Next | PaneDirection::Prev) {
-            let max_pane_id = panes.iter().map(|p| p.index).max().unwrap_or(active.index);
+            let max_pane_id = panes.iter().map(|p| p.index).max().unwrap_or(origin.index);
 
             return Some(if direction == PaneDirection::Next {
-                if active.index == max_pane_id {
+                if origin.index == max_pane_id {
                     0
                 } else {
-                    active.index + 1
+                    origin.index + 1
                 }
             } else {
-                if active.index == 0 {
+                if origin.index == 0 {
                     max_pane_id
                 } else {
-                    active.index - 1
+                    origin.index - 1
                 }
             });
         }
@@ -1490,13 +1519,13 @@ impl TabInner {
         let recency = &self.recency;
 
         fn edge_intersects(
-            active_start: usize,
-            active_size: usize,
+            origin_start: usize,
+            origin_size: usize,
             current_start: usize,
             current_size: usize,
         ) -> bool {
             intersects_range(
-                &(active_start..active_start + active_size),
+                &(origin_start..origin_start + origin_size),
                 &(current_start..current_start + current_size),
             )
         }
@@ -1504,8 +1533,8 @@ impl TabInner {
         for pane in &panes {
             let score = match direction {
                 PaneDirection::Right => {
-                    if pane.left == active.left + active.width + 1
-                        && edge_intersects(active.top, active.height, pane.top, pane.height)
+                    if pane.left == origin.left + origin.width + 1
+                        && edge_intersects(origin.top, origin.height, pane.top, pane.height)
                     {
                         1 + recency.score(pane.index)
                     } else {
@@ -1513,8 +1542,8 @@ impl TabInner {
                     }
                 }
                 PaneDirection::Left => {
-                    if pane.left + pane.width + 1 == active.left
-                        && edge_intersects(active.top, active.height, pane.top, pane.height)
+                    if pane.left + pane.width + 1 == origin.left
+                        && edge_intersects(origin.top, origin.height, pane.top, pane.height)
                     {
                         1 + recency.score(pane.index)
                     } else {
@@ -1522,8 +1551,8 @@ impl TabInner {
                     }
                 }
                 PaneDirection::Up => {
-                    if pane.top + pane.height + 1 == active.top
-                        && edge_intersects(active.left, active.width, pane.left, pane.width)
+                    if pane.top + pane.height + 1 == origin.top
+                        && edge_intersects(origin.left, origin.width, pane.left, pane.width)
                     {
                         1 + recency.score(pane.index)
                     } else {
@@ -1531,8 +1560,8 @@ impl TabInner {
                     }
                 }
                 PaneDirection::Down => {
-                    if active.top + active.height + 1 == pane.top
-                        && edge_intersects(active.left, active.width, pane.left, pane.width)
+                    if origin.top + origin.height + 1 == pane.top
+                        && edge_intersects(origin.left, origin.width, pane.left, pane.width)
                     {
                         1 + recency.score(pane.index)
                     } else {
@@ -2515,6 +2544,119 @@ mod test {
         assert_eq!(24, panes[2].height);
         assert_eq!(400, panes[2].pixel_width);
         assert_eq!(600, panes[2].pixel_height);
+    }
+
+    /// Builds a tab laid out as
+    ///
+    /// ```text
+    /// +---+---+
+    /// |   | 2 |
+    /// | 1 +---+
+    /// |   | 3 |
+    /// +---+---+
+    /// ```
+    ///
+    /// with pane 1 active, and checks that directions can be measured
+    /// from a pane that is not the active one (wezterm/wezterm#5088).
+    #[test]
+    fn pane_direction_from_non_active_pane() {
+        let size = TerminalSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 600,
+            dpi: 96,
+        };
+
+        // Pane 2 is the root; pane 3 goes below it.
+        let tab = Tab::new(&size);
+        tab.assign_pane(&FakePane::new(2, size));
+        let below = tab
+            .compute_split_size(
+                0,
+                SplitRequest {
+                    direction: SplitDirection::Vertical,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        tab.split_and_insert(
+            0,
+            SplitRequest {
+                direction: SplitDirection::Vertical,
+                ..Default::default()
+            },
+            FakePane::new(3, below.second),
+        )
+        .unwrap();
+
+        // Pane 1 spans the full height on the left. Inserting it last
+        // makes it the active pane.
+        let left = tab
+            .compute_split_size(
+                0,
+                SplitRequest {
+                    direction: SplitDirection::Horizontal,
+                    top_level: true,
+                    target_is_second: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        tab.split_and_insert(
+            0,
+            SplitRequest {
+                direction: SplitDirection::Horizontal,
+                top_level: true,
+                target_is_second: false,
+                ..Default::default()
+            },
+            FakePane::new(1, left.first),
+        )
+        .unwrap();
+
+        let panes = tab.iter_panes_ignoring_zoom();
+        assert_eq!(3, panes.len());
+        assert_eq!(1, panes[0].pane.pane_id());
+        assert!(panes[0].is_active);
+
+        // Resolves a pane-relative query to the id of the pane it found.
+        let from = |pane_id: PaneId, direction: PaneDirection| -> Option<PaneId> {
+            tab.get_pane_direction_from(pane_id, direction, true)
+                .map(|idx| panes[idx].pane.pane_id())
+        };
+
+        // The report in #5088: asking about pane 3 must look above pane 3,
+        // not above the active pane 1 (which has nothing above it).
+        assert_eq!(from(3, PaneDirection::Up), Some(2));
+        assert_eq!(from(2, PaneDirection::Down), Some(3));
+        assert_eq!(from(3, PaneDirection::Left), Some(1));
+        assert_eq!(from(2, PaneDirection::Left), Some(1));
+        assert_eq!(from(3, PaneDirection::Down), None);
+        assert_eq!(from(2, PaneDirection::Right), None);
+
+        // Next/Prev cycle relative to the given pane, wrapping at the ends.
+        assert_eq!(from(2, PaneDirection::Next), Some(3));
+        assert_eq!(from(2, PaneDirection::Prev), Some(1));
+        assert_eq!(from(3, PaneDirection::Next), Some(1));
+        assert_eq!(from(1, PaneDirection::Prev), Some(3));
+
+        // A pane that is not in this tab has no neighbors, rather than
+        // silently falling back to the active pane.
+        assert_eq!(from(99, PaneDirection::Up), None);
+        assert_eq!(from(99, PaneDirection::Next), None);
+
+        // The active-pane path used by the Lua API and activate-pane-direction
+        // is unchanged: pane 1 is active, so Right lands on one of the two
+        // panes on its right, and Up/Down have nothing to find.
+        let active = |direction: PaneDirection| -> Option<PaneId> {
+            tab.get_pane_direction(direction, true)
+                .map(|idx| panes[idx].pane.pane_id())
+        };
+        assert!(matches!(active(PaneDirection::Right), Some(2) | Some(3)));
+        assert_eq!(active(PaneDirection::Up), None);
+        assert_eq!(active(PaneDirection::Down), None);
+        assert_eq!(active(PaneDirection::Next), Some(2));
     }
 
     fn is_send_and_sync<T: Send + Sync>() -> bool {

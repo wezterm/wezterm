@@ -605,12 +605,13 @@ impl SessionHandler {
                                 .get_tab(tab_id)
                                 .ok_or_else(|| anyhow!("no such tab {}", tab_id))?;
                             let panes = tab.iter_panes_ignoring_zoom();
-                            let pane_id = tab
-                                .get_pane_direction(direction, true)
+                            // Measure from the requested pane, not the tab's active pane.
+                            let target = tab
+                                .get_pane_direction_from(pane_id, direction, true)
                                 .map(|pane_index| panes[pane_index].pane.pane_id());
 
                             Ok(Pdu::GetPaneDirectionResponse(GetPaneDirectionResponse {
-                                pane_id,
+                                pane_id: target,
                             }))
                         },
                         send_response,
