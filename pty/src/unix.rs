@@ -142,12 +142,17 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// also need to make an effort to clean up the mess.
 ///
 /// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
+/// and sets the close-on-exec flag on each open fd that is numbered
+/// 3 or higher, so that a subsequent exec closes all descriptors except
+/// for the stdio streams.
+///
+/// The fds are not closed here because, when this runs in a `pre_exec`
+/// hook, one of them is the pipe that the standard library uses to report
+/// a failed exec back to the parent. Closing it makes a failed exec abort
+/// the child and `spawn` return `Ok`.
 ///
 /// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
+/// to provide the list of open fds.  Any errors in enumerating or updating
 /// the fds are silently ignored.
 pub fn close_random_fds() {
     // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
@@ -170,7 +175,10 @@ pub fn close_random_fds() {
         }
         for fd in fds {
             unsafe {
-                libc::close(fd);
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags != -1 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
             }
         }
     }
@@ -410,5 +418,37 @@ impl Write for UnixMasterWriter {
     }
     fn flush(&mut self) -> Result<(), io::Error> {
         self.fd.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{native_pty_system, CommandBuilder, PtySize};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn spawn_command_reports_failed_exec() {
+        // The file is executable, but execve fails because its interpreter
+        // does not exist, so the error has to come back through std's
+        // exec error pipe.
+        let script = std::env::temp_dir().join(format!(
+            "portable-pty-missing-interpreter-{}",
+            std::process::id()
+        ));
+        std::fs::write(&script, "#!/nonexistent/portable-pty-interpreter\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let result = pair.slave.spawn_command(CommandBuilder::new(&script));
+        std::fs::remove_file(&script).unwrap();
+
+        match result {
+            Ok(_) => panic!("spawn_command returned Ok for a program that failed to exec"),
+            Err(err) => assert_eq!(
+                err.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+                Some(std::io::ErrorKind::NotFound),
+                "{err:#}"
+            ),
+        }
     }
 }
