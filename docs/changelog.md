@@ -88,6 +88,9 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* Edit tab names directly in the tab bar by double-clicking a tab. The
+  [RenameTab](config/lua/keyassignment/RenameTab.md) action is available in the
+  Command Palette and can be assigned a shortcut; it has no default binding.
 * Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
   and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
   Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.

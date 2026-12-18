@@ -2583,6 +2583,7 @@ impl WindowView {
             },
             phys_code,
             raw_code: virtual_key as _,
+            is_repeat: key_is_down.then_some(is_a_repeat),
             leds,
             modifiers,
             repeat_count: 1,

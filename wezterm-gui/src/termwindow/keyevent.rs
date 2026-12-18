@@ -181,6 +181,200 @@ pub enum Key {
     None,
 }
 
+fn editor_shortcut_key(key: Key, mods: Modifiers, physical: Option<::window::PhysKeyCode>) -> Key {
+    if mods.intersects(Modifiers::CTRL | Modifiers::SUPER)
+        && !mods.contains(Modifiers::ALT)
+        && matches!(&key, Key::Code(::termwiz::input::KeyCode::Char(c)) if !c.is_ascii())
+    {
+        use ::window::PhysKeyCode as P;
+        let letter = match physical {
+            Some(P::A) => Some('a'),
+            Some(P::C) => Some('c'),
+            Some(P::X) => Some('x'),
+            Some(P::V) => Some('v'),
+            Some(P::Z) => Some('z'),
+            Some(P::Y) => Some('y'),
+            Some(P::U) => Some('u'),
+            _ => None,
+        };
+        if let Some(letter) = letter {
+            return Key::Code(::termwiz::input::KeyCode::Char(letter));
+        }
+    }
+    key
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn retain_held_keys(
+    keys: &mut std::collections::HashSet<u32>,
+    is_down: impl Fn(u32) -> bool,
+) {
+    keys.retain(|&code| is_down(code));
+}
+
+fn suppress_modal_key(
+    keys_down: &mut std::collections::HashSet<u32>,
+    raw_code: u32,
+    key_is_down: bool,
+    repeat: Option<bool>,
+) -> bool {
+    if key_is_down && repeat == Some(false) {
+        // A new press proves we missed the release (e.g. while Command
+        // was down on macOS). Do not swallow the new press.
+        keys_down.remove(&raw_code);
+        false
+    } else if key_is_down {
+        keys_down.contains(&raw_code)
+    } else {
+        keys_down.remove(&raw_code)
+    }
+}
+
+fn update_modal_keys(
+    keys_down: &mut std::collections::HashSet<u32>,
+    raw_code: u32,
+    key_is_down: bool,
+    release_expected: bool,
+) {
+    if !key_is_down {
+        keys_down.remove(&raw_code);
+    } else if release_expected {
+        keys_down.insert(raw_code);
+    }
+}
+
+fn modal_key_has_release(
+    physical: Option<::window::PhysKeyCode>,
+    modifiers: Modifiers,
+    command_keyup_missing: bool,
+) -> bool {
+    physical.is_some() && !(command_keyup_missing && modifiers.contains(Modifiers::SUPER))
+}
+
+#[cfg(test)]
+mod editor_key_tests {
+    use super::*;
+
+    #[test]
+    fn rename_graphical_editing_bypasses_terminal_remapping() {
+        use ::termwiz::input::KeyCode as KC;
+        let convert = super::super::TermWindow::convert_key;
+        for bs in [KeyCode::Char('\u{08}'), KeyCode::Composed("\u{08}".into())] {
+            assert!(matches!(convert(&bs, false), Key::Code(KC::Backspace)));
+            assert!(matches!(convert(&bs, true), Key::Code(KC::Delete)));
+        }
+        let del = KeyCode::Char('\u{7f}');
+        assert!(matches!(convert(&del, false), Key::Code(KC::Delete)));
+        assert!(matches!(convert(&del, true), Key::Code(KC::Backspace)));
+    }
+
+    #[test]
+    fn rename_new_press_recovers_after_a_missing_release() {
+        let mut keys = std::collections::HashSet::new();
+        update_modal_keys(&mut keys, 9, true, true);
+        assert!(suppress_modal_key(&mut keys, 9, true, Some(true)));
+        assert!(!suppress_modal_key(&mut keys, 9, true, Some(false)));
+        assert!(keys.is_empty());
+        assert!(!suppress_modal_key(&mut keys, 9, true, Some(true)));
+        assert!(!suppress_modal_key(&mut keys, 9, false, None));
+    }
+
+    #[test]
+    fn rename_focus_return_preserves_only_keys_still_held() {
+        let mut keys = [13, 65].iter().copied().collect();
+        retain_held_keys(&mut keys, |code| code == 13);
+        // Enter is repeating. A was released elsewhere and is a new press.
+        assert!(suppress_modal_key(&mut keys, 13, true, None));
+        assert!(!suppress_modal_key(&mut keys, 65, true, None));
+        assert!(suppress_modal_key(&mut keys, 13, false, None));
+        assert!(!suppress_modal_key(&mut keys, 13, true, None));
+    }
+
+    #[test]
+    fn rename_held_keys_do_not_repeat_into_pane_after_editor_closes() {
+        // Holding Enter to save must not execute shell input on the next
+        // auto-repeat. The same applies to a typed key held during click-away.
+        let mut keys_down = [13, 65].iter().copied().collect();
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(suppress_modal_key(&mut keys_down, 65, true, None));
+        assert!(!suppress_modal_key(&mut keys_down, 66, true, None));
+    }
+
+    #[test]
+    fn rename_captured_keys_become_available_after_release() {
+        let mut keys_down = [13].iter().copied().collect();
+        assert!(suppress_modal_key(&mut keys_down, 13, false, None));
+        // A fresh Enter after release belongs to the terminal again.
+        assert!(!suppress_modal_key(&mut keys_down, 13, true, None));
+        assert!(!suppress_modal_key(&mut keys_down, 13, false, None));
+    }
+
+    #[test]
+    fn rename_raw_release_clears_a_key_without_a_cooked_release() {
+        let mut keys_down = std::collections::HashSet::new();
+        update_modal_keys(&mut keys_down, 65, true, true);
+        assert!(suppress_modal_key(&mut keys_down, 65, true, None));
+        update_modal_keys(&mut keys_down, 65, false, true);
+        assert!(!suppress_modal_key(&mut keys_down, 65, true, None));
+    }
+
+    #[test]
+    fn rename_shortcuts_without_keyup_do_not_swallow_the_next_key() {
+        let mut keys_down = std::collections::HashSet::new();
+        // AppKit omits keyUp for the non-modifier key in a Command shortcut.
+        update_modal_keys(&mut keys_down, 9, true, false);
+        assert!(!suppress_modal_key(&mut keys_down, 9, true, None));
+        update_modal_keys(&mut keys_down, 13, true, true);
+        assert!(suppress_modal_key(&mut keys_down, 13, true, None));
+    }
+
+    #[test]
+    fn rename_virtual_ime_keys_and_command_shortcuts_are_not_retained() {
+        assert!(!modal_key_has_release(None, Modifiers::NONE, false));
+        assert!(!modal_key_has_release(
+            Some(::window::PhysKeyCode::V),
+            Modifiers::SUPER,
+            true
+        ));
+        assert!(modal_key_has_release(
+            Some(::window::PhysKeyCode::V),
+            Modifiers::CTRL,
+            true
+        ));
+        assert!(modal_key_has_release(
+            Some(::window::PhysKeyCode::Return),
+            Modifiers::NONE,
+            false
+        ));
+    }
+
+    #[test]
+    fn rename_shortcuts_work_with_non_latin_layouts_without_changing_altgr() {
+        let key = || Key::Code(::termwiz::input::KeyCode::Char('ф'));
+        assert!(matches!(
+            editor_shortcut_key(key(), Modifiers::CTRL, Some(::window::PhysKeyCode::A)),
+            Key::Code(::termwiz::input::KeyCode::Char('a'))
+        ));
+        assert!(matches!(
+            editor_shortcut_key(
+                key(),
+                Modifiers::CTRL | Modifiers::ALT,
+                Some(::window::PhysKeyCode::A)
+            ),
+            Key::Code(::termwiz::input::KeyCode::Char('ф'))
+        ));
+        assert!(matches!(
+            editor_shortcut_key(
+                Key::Code(::termwiz::input::KeyCode::Char('c')),
+                Modifiers::CTRL,
+                Some(::window::PhysKeyCode::I)
+            ),
+            Key::Code(::termwiz::input::KeyCode::Char('c'))
+        ));
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 enum OnlyKeyBindings {
     Yes,
@@ -428,6 +622,40 @@ impl super::TermWindow {
     }
 
     pub fn raw_key_event_impl(&mut self, key: RawKeyEvent, context: &dyn WindowOps) {
+        let modifier_and_leds = (key.modifiers, key.leds);
+        if self.current_modifier_and_leds != modifier_and_leds {
+            self.current_modifier_and_leds = modifier_and_leds;
+            self.schedule_next_status_update();
+        }
+
+        if self
+            .get_modal()
+            .map_or(false, |modal| modal.captures_keyboard())
+        {
+            // Only hardware events own held-key state. WM_CHAR/WM_IME_CHAR
+            // also carry a raw_code, but it is a character, not a virtual key.
+            // AppKit omits keyUp for Command shortcuts, so do not retain them.
+            let release_expected =
+                modal_key_has_release(key.phys_code, key.modifiers, cfg!(target_os = "macos"));
+            update_modal_keys(
+                &mut self.modal_keys_down,
+                key.raw_code,
+                key.key_is_down,
+                release_expected,
+            );
+            // Let the OS compose/translate the key. Marking a raw key handled
+            // here would suppress the subsequent character or IME event.
+            return;
+        }
+        if suppress_modal_key(
+            &mut self.modal_keys_down,
+            key.raw_code,
+            key.key_is_down,
+            key.is_repeat,
+        ) {
+            key.set_handled();
+            return;
+        }
         // The leader key is a kind of modal modifier key.
         // It is allowed to be active for up to the leader timeout duration,
         // after which it auto-deactivates.
@@ -450,12 +678,6 @@ impl super::TermWindow {
                 key,
                 if leader_active { "LEADER" } else { "" }
             );
-        }
-
-        let modifier_and_leds = (key.modifiers, key.leds);
-        if self.current_modifier_and_leds != modifier_and_leds {
-            self.current_modifier_and_leds = modifier_and_leds;
-            self.schedule_next_status_update();
         }
 
         let pane = match self.get_active_pane_or_overlay() {
@@ -585,7 +807,14 @@ impl super::TermWindow {
     }
 
     pub fn composition_status(&self) -> &DeadKeyStatus {
-        &self.dead_key_status
+        if self
+            .get_modal()
+            .map_or(false, |modal| modal.captures_keyboard())
+        {
+            &DeadKeyStatus::None
+        } else {
+            &self.dead_key_status
+        }
     }
 
     fn leader_done(&mut self) {
@@ -597,6 +826,45 @@ impl super::TermWindow {
     }
 
     pub fn key_event_impl(&mut self, window_key: KeyEvent, context: &dyn WindowOps) {
+        let modal = self.get_modal().filter(|modal| modal.captures_keyboard());
+        if let Some(raw) = &window_key.raw {
+            // Once the editor closes, keep swallowing its held keys through
+            // auto-repeat and release. While it is open, repeats still edit.
+            // On Windows raw hardware repeats were handled before translation.
+            // WM_CHAR and WM_IME_CHAR carry character values, not virtual keys.
+            if !cfg!(windows)
+                && (modal.is_none() || !window_key.key_is_down)
+                && suppress_modal_key(
+                    &mut self.modal_keys_down,
+                    raw.raw_code,
+                    window_key.key_is_down,
+                    raw.is_repeat,
+                )
+            {
+                return;
+            }
+        }
+        if let Some(modal) = modal {
+            if window_key.key_is_down {
+                let mods = window_key.modifiers.remove_positional_mods();
+                let key = self.win_key_code_to_modal_key_code(&window_key.key);
+                let key = editor_shortcut_key(
+                    key,
+                    mods,
+                    window_key.raw.as_ref().and_then(|raw| raw.phys_code),
+                );
+                let result = match key {
+                    Key::Code(key) => modal.key_down(key, mods, self).map(|_| ()),
+                    Key::Composed(text) => modal.text_input(&text, self),
+                    Key::None => Ok(()),
+                };
+                if let Err(err) = result {
+                    log::error!("modal input: {err:#}");
+                }
+            }
+            context.invalidate();
+            return;
+        }
         let pane = match self.get_active_pane_or_overlay() {
             Some(pane) => pane,
             None => return,
@@ -745,7 +1013,15 @@ impl super::TermWindow {
         }
     }
 
+    pub(super) fn win_key_code_to_modal_key_code(&self, key: &::window::KeyCode) -> Key {
+        Self::convert_key(key, false)
+    }
+
     pub fn win_key_code_to_termwiz_key_code(&self, key: &::window::KeyCode) -> Key {
+        Self::convert_key(key, self.config.swap_backspace_and_delete)
+    }
+
+    fn convert_key(key: &::window::KeyCode, swap: bool) -> Key {
         use ::termwiz::input::KeyCode as KC;
         use ::window::KeyCode as WK;
 
@@ -754,14 +1030,14 @@ impl super::TermWindow {
             WK::Char('\r') => KC::Enter,
             WK::Char('\t') => KC::Tab,
             WK::Char('\u{08}') => {
-                if self.config.swap_backspace_and_delete {
+                if swap {
                     KC::Delete
                 } else {
                     KC::Backspace
                 }
             }
             WK::Char('\u{7f}') => {
-                if self.config.swap_backspace_and_delete {
+                if swap {
                     KC::Backspace
                 } else {
                     KC::Delete
@@ -769,9 +1045,7 @@ impl super::TermWindow {
             }
             WK::Char('\u{1b}') => KC::Escape,
             WK::RawCode(_) => return Key::None,
-            WK::Physical(phys) => {
-                return self.win_key_code_to_termwiz_key_code(&phys.to_key_code())
-            }
+            WK::Physical(phys) => return Self::convert_key(&phys.to_key_code(), swap),
 
             WK::Char(c) => KC::Char(*c),
             WK::Composed(ref s) => {
@@ -779,7 +1053,7 @@ impl super::TermWindow {
                 if let Some(first_char) = chars.next() {
                     if chars.next().is_none() {
                         // Was just a single char after all
-                        return self.win_key_code_to_termwiz_key_code(&WK::Char(first_char));
+                        return Self::convert_key(&WK::Char(first_char), swap);
                     }
                 }
                 return Key::Composed(s.to_owned());

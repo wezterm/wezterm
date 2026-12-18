@@ -673,6 +673,16 @@ impl XConnection {
         )?;
         conn.set_event_queue_owner(xcb::EventQueueOwner::Xcb);
 
+        // Core X11 auto-repeat synthesizes a release before each repeat press.
+        // Capturing held keys across modal dismissal needs physical releases.
+        let mut supported = 0;
+        let enabled = unsafe {
+            xlib::XkbSetDetectableAutoRepeat(conn.get_raw_dpy(), xlib::True, &mut supported)
+        };
+        if enabled == 0 || supported == 0 {
+            log::debug!("X11 server does not support detectable key auto-repeat");
+        }
+
         let atom_protocols = Self::intern_atom(&conn, "WM_PROTOCOLS")?;
         let atom_delete = Self::intern_atom(&conn, "WM_DELETE_WINDOW")?;
         let atom_utf8_string = Self::intern_atom(&conn, "UTF8_STRING")?;

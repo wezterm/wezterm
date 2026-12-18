@@ -388,7 +388,7 @@ impl crate::TermWindow {
                                     y: 0,
                                     ..*self.cursor
                                 },
-                                dead_key_or_leader: self.term_window.dead_key_status
+                                dead_key_or_leader: *self.term_window.composition_status()
                                     != DeadKeyStatus::None
                                     || self.term_window.leader_is_active(),
                                 cursor_fg: self.cursor_fg,
@@ -396,7 +396,7 @@ impl crate::TermWindow {
                                 cursor_border_color: self.cursor_border_color,
                                 cursor_is_default_color: self.cursor_is_default_color,
                             }),
-                            match (self.pos.is_active, &self.term_window.dead_key_status) {
+                            match (self.pos.is_active, self.term_window.composition_status()) {
                                 (true, DeadKeyStatus::Composing(composing)) => {
                                     Some(composing.to_string())
                                 }
@@ -475,7 +475,7 @@ impl crate::TermWindow {
                         shape_generation: quad_key.shape_generation,
                         composing: if self.cursor.y == stable_row && self.pos.is_active {
                             if let DeadKeyStatus::Composing(composing) =
-                                &self.term_window.dead_key_status
+                                self.term_window.composition_status()
                             {
                                 Some((self.cursor.x, composing.to_string()))
                             } else {

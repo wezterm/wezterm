@@ -2117,14 +2117,12 @@ unsafe fn ime_end_composition(
     let inner = rc_from_hwnd(hwnd)?;
     let mut inner = inner.borrow_mut();
 
-    if inner.config.ime_preedit_rendering == ImePreeditRendering::System {
-        return None;
-    }
-
+    let system = inner.config.ime_preedit_rendering == ImePreeditRendering::System;
     inner
         .events
         .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::None));
-    Some(1)
+    // Leave native rendering and result delivery to DefWindowProc.
+    (!system).then_some(1)
 }
 
 unsafe fn ime_composition(
@@ -2178,9 +2176,19 @@ unsafe fn ime_composition(
                 raw: None,
                 win32_uni_char: None,
             };
+            // An IME can commit one clause and start the next in the same
+            // message. Keep the destination alive while delivering the result.
+            let status = if lparam & GCS_COMPSTR != 0 {
+                match imc.get_str(GCS_COMPSTR) {
+                    Ok(rest) if !rest.is_empty() => DeadKeyStatus::Composing(rest),
+                    _ => DeadKeyStatus::None,
+                }
+            } else {
+                DeadKeyStatus::None
+            };
             inner
                 .events
-                .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::None));
+                .dispatch(WindowEvent::AdviseDeadKeyStatus(status));
             inner.events.dispatch(WindowEvent::KeyEvent(key));
 
             return Some(1);
@@ -2647,6 +2655,7 @@ unsafe fn key(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<L
         },
         phys_code,
         raw_code: wparam as _,
+        is_repeat: (!releasing).then_some(was_down),
         scan_code: scan_code as _,
         leds,
         modifiers,
@@ -2672,8 +2681,8 @@ unsafe fn key(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<L
             .events
             .dispatch(WindowEvent::RawKeyEvent(raw_key_event.clone()));
         if handled_raw.is_handled() {
-            // Cancel any pending dead key
-            if inner.dead_pending.take().is_some() {
+            // A consumed key release does not start a new input sequence.
+            if !releasing && inner.dead_pending.take().is_some() {
                 inner
                     .events
                     .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::None));
@@ -2963,6 +2972,20 @@ unsafe fn do_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
         }
         WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => apply_theme(hwnd),
         WM_IME_SETCONTEXT => ime_set_context(hwnd, msg, wparam, lparam),
+        WM_IME_STARTCOMPOSITION => {
+            // System rendering owns the preedit text. Report only its lifetime
+            // so a text field can retain input ownership until the IME ends.
+            let inner = rc_from_hwnd(hwnd)?;
+            let mut inner = inner.borrow_mut();
+            if inner.config.ime_preedit_rendering == ImePreeditRendering::System {
+                inner
+                    .events
+                    .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::Composing(
+                        String::new(),
+                    )));
+            }
+            None
+        }
         WM_IME_COMPOSITION => ime_composition(hwnd, msg, wparam, lparam),
         WM_IME_ENDCOMPOSITION => ime_end_composition(hwnd, msg, wparam, lparam),
         WM_MOUSEMOVE => mouse_move(hwnd, msg, wparam, lparam),
