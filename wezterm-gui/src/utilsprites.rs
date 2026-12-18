@@ -9,6 +9,12 @@ use std::rc::Rc;
 use wezterm_font::units::*;
 use wezterm_font::{FontConfiguration, FontMetrics};
 
+fn line_height_y_adjust(cell_height: usize, native_cell_height: f64) -> f64 {
+    // When the spacing changes by an odd number of pixels, prefer the higher
+    // of the two centered baseline rows. Leave the font's own metrics intact.
+    ((cell_height as f64 - native_cell_height.ceil()) / 2.).ceil()
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct RenderMetrics {
     pub descender: PixelLength,
@@ -81,9 +87,7 @@ impl RenderMetrics {
             (metrics.cell_width.get() * cell_width).ceil() as usize,
         );
 
-        // When line_height != 1.0, we want to adjust the baseline position
-        // such that we are horizontally centered.
-        let line_height_y_adjust = (cell_height as f64 - metrics.cell_height.get().ceil()) / 2.;
+        let line_height_y_adjust = line_height_y_adjust(cell_height, metrics.cell_height.get());
 
         let config = fonts.config();
         let underline_height = match &config.underline_thickness {
@@ -165,5 +169,30 @@ impl UtilSprites {
             white_space,
             filled_box,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_height_y_adjust;
+
+    #[test]
+    fn line_height_adjustment_uses_whole_pixels() {
+        for (height, expected) in [
+            (13, -1.),
+            (14, -1.),
+            (15, 0.),
+            (16, 0.),
+            (17, 1.),
+            (18, 1.),
+            (19, 2.),
+            (20, 2.),
+        ] {
+            assert_eq!(
+                line_height_y_adjust(height, 15.5),
+                expected,
+                "height {height}"
+            );
+        }
     }
 }
