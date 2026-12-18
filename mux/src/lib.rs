@@ -312,7 +312,7 @@ fn read_from_pane_pty(
     };
 
     // Spawn parser thread for this pane
-    std::thread::spawn({
+    let parser_handle = std::thread::spawn({
         let dead = Arc::clone(&dead);
         move || parse_buffered_data(pane, &dead, rx)
     });
@@ -346,6 +346,15 @@ fn read_from_pane_pty(
                 }
             }
         }
+    }
+
+    // Close the write side of the socketpair so the parser thread sees EOF
+    // after draining any buffered bytes, then wait for it to finish
+    // dispatching all parsed actions before notifying the main thread to
+    // tear down the pane.
+    drop(tx);
+    if let Err(err) = parser_handle.join() {
+        error!("parser thread for pane {} panicked: {:?}", pane_id, err);
     }
 
     match exit_behavior.unwrap_or_else(|| configuration().exit_behavior) {
@@ -1471,5 +1480,452 @@ impl wezterm_term::DownloadHandler for MuxDownloader {
                 data: Arc::new(data),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::DomainId;
+    use crate::pane::{
+        alloc_pane_id, ForEachPaneLogicalLine, LogicalLine, Pane, PaneId, WithPaneLines,
+    };
+    use crate::renderable::{RenderableDimensions, StableCursorPosition};
+    use parking_lot::MappedMutexGuard;
+    use rangeset::RangeSet;
+    use std::io::Cursor;
+    use std::ops::Range;
+    use std::sync::mpsc;
+    use termwiz::escape::osc::{ITermProprietary, OperatingSystemCommand};
+    use termwiz::surface::{Line, SequenceNo};
+    use url::Url;
+    use wezterm_term::color::ColorPalette;
+    use wezterm_term::{Alert, KeyCode, KeyModifiers, MouseEvent, StableRowIndex};
+
+    static MUX_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct MuxShutdownGuard;
+    impl Drop for MuxShutdownGuard {
+        fn drop(&mut self) {
+            Mux::shutdown();
+        }
+    }
+
+    struct TestPane {
+        pane_id: PaneId,
+        exit_behavior: ExitBehavior,
+        is_dead: bool,
+        actions: Arc<Mutex<Vec<Action>>>,
+    }
+
+    impl TestPane {
+        fn new(exit_behavior: ExitBehavior, actions: Arc<Mutex<Vec<Action>>>) -> Self {
+            Self {
+                pane_id: alloc_pane_id(),
+                exit_behavior,
+                is_dead: false,
+                actions,
+            }
+        }
+
+        fn with_dead(
+            exit_behavior: ExitBehavior,
+            is_dead: bool,
+            actions: Arc<Mutex<Vec<Action>>>,
+        ) -> Self {
+            Self {
+                pane_id: alloc_pane_id(),
+                exit_behavior,
+                is_dead,
+                actions,
+            }
+        }
+    }
+
+    impl Pane for TestPane {
+        fn pane_id(&self) -> PaneId {
+            self.pane_id
+        }
+        fn get_cursor_position(&self) -> StableCursorPosition {
+            unimplemented!()
+        }
+        fn get_current_seqno(&self) -> SequenceNo {
+            unimplemented!()
+        }
+        fn get_changed_since(
+            &self,
+            _: Range<StableRowIndex>,
+            _: SequenceNo,
+        ) -> RangeSet<StableRowIndex> {
+            unimplemented!()
+        }
+        fn for_each_logical_line_in_stable_range_mut(
+            &self,
+            _: Range<StableRowIndex>,
+            _: &mut dyn ForEachPaneLogicalLine,
+        ) {
+            unimplemented!()
+        }
+        fn with_lines_mut(&self, _: Range<StableRowIndex>, _: &mut dyn WithPaneLines) {
+            unimplemented!()
+        }
+        fn get_lines(&self, _: Range<StableRowIndex>) -> (StableRowIndex, Vec<Line>) {
+            unimplemented!()
+        }
+        fn get_logical_lines(&self, _: Range<StableRowIndex>) -> Vec<LogicalLine> {
+            unimplemented!()
+        }
+        fn get_dimensions(&self) -> RenderableDimensions {
+            unimplemented!()
+        }
+        fn get_title(&self) -> String {
+            String::new()
+        }
+        fn send_paste(&self, _: &str) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn reader(&self) -> anyhow::Result<Option<Box<dyn std::io::Read + Send>>> {
+            Ok(None)
+        }
+        fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
+            unimplemented!()
+        }
+        fn resize(&self, _: TerminalSize) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn key_down(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn key_up(&self, _: KeyCode, _: KeyModifiers) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn mouse_event(&self, _: MouseEvent) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+        fn perform_actions(&self, actions: Vec<Action>) {
+            let pane_id = self.pane_id;
+            for action in &actions {
+                if let Action::OperatingSystemCommand(osc) = action {
+                    if let OperatingSystemCommand::ITermProprietary(
+                        ITermProprietary::SetUserVar { name, value },
+                    ) = &**osc
+                    {
+                        let name = name.clone();
+                        let value = value.clone();
+                        promise::spawn::spawn_into_main_thread(async move {
+                            if let Some(mux) = Mux::try_get() {
+                                mux.notify(MuxNotification::Alert {
+                                    pane_id,
+                                    alert: Alert::SetUserVar { name, value },
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+            }
+            self.actions.lock().extend(actions);
+        }
+        fn is_dead(&self) -> bool {
+            self.is_dead
+        }
+        fn palette(&self) -> ColorPalette {
+            unimplemented!()
+        }
+        fn domain_id(&self) -> DomainId {
+            0
+        }
+        fn is_mouse_grabbed(&self) -> bool {
+            false
+        }
+        fn is_alt_screen_active(&self) -> bool {
+            false
+        }
+        fn get_current_working_dir(&self, _: CachePolicy) -> Option<Url> {
+            None
+        }
+        fn exit_behavior(&self) -> Option<ExitBehavior> {
+            Some(self.exit_behavior)
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ObservedEvent {
+        UserVar {
+            name: String,
+            value: String,
+            pane_present: bool,
+        },
+        PaneOutput {
+            pane_present: bool,
+        },
+        PaneRemoved,
+    }
+
+    fn collect_printed_text(actions: &[Action]) -> String {
+        let mut out = String::new();
+        for action in actions {
+            match action {
+                Action::Print(c) => out.push(*c),
+                Action::PrintString(s) => out.push_str(s),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn drain_main_thread_queue(executor: &promise::spawn::SimpleExecutor) {
+        let done = Arc::new(AtomicBool::new(false));
+        let done_clone = Arc::clone(&done);
+        promise::spawn::spawn_into_main_thread(async move {
+            done_clone.store(true, Ordering::SeqCst);
+        })
+        .detach();
+        while !done.load(Ordering::SeqCst) {
+            executor.tick().unwrap();
+        }
+    }
+
+    fn subscribe_pane_events(mux: &Mux, pane_id: PaneId) -> Arc<Mutex<Vec<ObservedEvent>>> {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_sub = Arc::clone(&events);
+        mux.subscribe(move |notif| {
+            match notif {
+                MuxNotification::Alert {
+                    pane_id: id,
+                    alert: Alert::SetUserVar { name, value },
+                } if id == pane_id => {
+                    let pane_present = Mux::try_get().and_then(|m| m.get_pane(pane_id)).is_some();
+                    events_sub.lock().push(ObservedEvent::UserVar {
+                        name,
+                        value,
+                        pane_present,
+                    });
+                }
+                MuxNotification::PaneOutput(id) if id == pane_id => {
+                    let pane_present = Mux::try_get().and_then(|m| m.get_pane(pane_id)).is_some();
+                    events_sub
+                        .lock()
+                        .push(ObservedEvent::PaneOutput { pane_present });
+                }
+                MuxNotification::PaneRemoved(id) if id == pane_id => {
+                    events_sub.lock().push(ObservedEvent::PaneRemoved);
+                }
+                _ => {}
+            }
+            true
+        });
+        events
+    }
+
+    /// Short-lived commands that write output + OSC 1337 SetUserVar and immediately
+    /// close the PTY must have all pending parser output flushed and delivered to
+    /// the pane and mux subscribers before the pane is removed on EOF.
+    #[test]
+    fn read_from_pane_pty_drains_osc_and_output_before_close() {
+        let _lock = MUX_TEST_LOCK.lock();
+        let executor = promise::spawn::SimpleExecutor::new();
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let _guard = MuxShutdownGuard;
+
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let pane: Arc<dyn Pane> =
+            Arc::new(TestPane::new(ExitBehavior::Close, Arc::clone(&actions)));
+        let pane_id = pane.pane_id();
+        let weak_pane = Arc::downgrade(&pane);
+        mux.panes.write().insert(pane_id, pane);
+
+        let events = subscribe_pane_events(&mux, pane_id);
+
+        // "0xDEADBEEF" base64-encoded is "MHhERUFEQkVFRg=="
+        let payload =
+            b"0xDEADBEEF\x1b]1337;SetUserVar=UserCmdWithEvent=MHhERUFEQkVFRg==\x07".to_vec();
+        let reader_thread = thread::spawn(move || {
+            read_from_pane_pty(weak_pane, None, Box::new(Cursor::new(payload)));
+        });
+
+        reader_thread.join().unwrap();
+        drain_main_thread_queue(&executor);
+
+        assert_eq!(collect_printed_text(&actions.lock()), "0xDEADBEEF");
+        assert_eq!(
+            *events.lock(),
+            vec![
+                ObservedEvent::UserVar {
+                    name: "UserCmdWithEvent".to_string(),
+                    value: "0xDEADBEEF".to_string(),
+                    pane_present: true,
+                },
+                ObservedEvent::PaneOutput { pane_present: true },
+                ObservedEvent::PaneRemoved,
+            ]
+        );
+    }
+
+    /// Under `ExitBehavior::CloseOnCleanExit` (which calls `prune_dead_windows`
+    /// on EOF rather than `remove_pane`), pending output and OSC 1337 events must
+    /// still be flushed before `prune_dead_windows` tears down the tab and pane.
+    #[test]
+    fn read_from_pane_pty_drains_output_before_prune_dead_windows() {
+        let _lock = MUX_TEST_LOCK.lock();
+        let executor = promise::spawn::SimpleExecutor::new();
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let _guard = MuxShutdownGuard;
+
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let pane: Arc<dyn Pane> = Arc::new(TestPane::with_dead(
+            ExitBehavior::CloseOnCleanExit,
+            true,
+            Arc::clone(&actions),
+        ));
+        let pane_id = pane.pane_id();
+        let weak_pane = Arc::downgrade(&pane);
+
+        let tab = Arc::new(Tab::new(&TerminalSize::default()));
+        tab.assign_pane(&pane);
+        mux.tabs.write().insert(tab.tab_id(), tab);
+        mux.panes.write().insert(pane_id, pane);
+
+        let events = subscribe_pane_events(&mux, pane_id);
+
+        let payload =
+            b"0xDEADBEEF\x1b]1337;SetUserVar=UserCmdWithEvent=MHhERUFEQkVFRg==\x07".to_vec();
+        let reader_thread = thread::spawn(move || {
+            read_from_pane_pty(weak_pane, None, Box::new(Cursor::new(payload)));
+        });
+
+        reader_thread.join().unwrap();
+        drain_main_thread_queue(&executor);
+
+        assert_eq!(collect_printed_text(&actions.lock()), "0xDEADBEEF");
+        assert_eq!(
+            *events.lock(),
+            vec![
+                ObservedEvent::UserVar {
+                    name: "UserCmdWithEvent".to_string(),
+                    value: "0xDEADBEEF".to_string(),
+                    pane_present: true,
+                },
+                ObservedEvent::PaneOutput { pane_present: true },
+                ObservedEvent::PaneRemoved,
+            ]
+        );
+    }
+
+    /// Even if a command exits while synchronized output (DEC mode 2026) is still
+    /// active, closing the socketpair write end must wake the parser and flush the
+    /// held actions before tearing down the pane.
+    #[test]
+    fn read_from_pane_pty_drains_synchronized_output_before_close() {
+        let _lock = MUX_TEST_LOCK.lock();
+        let executor = promise::spawn::SimpleExecutor::new();
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let _guard = MuxShutdownGuard;
+
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let pane: Arc<dyn Pane> =
+            Arc::new(TestPane::new(ExitBehavior::Close, Arc::clone(&actions)));
+        let pane_id = pane.pane_id();
+        let weak_pane = Arc::downgrade(&pane);
+        mux.panes.write().insert(pane_id, pane);
+
+        let events = subscribe_pane_events(&mux, pane_id);
+
+        // Begin synchronized output (?2026h), emit text + SetUserVar, then EOF without ?2026l.
+        let payload = b"\x1b[?2026hhello\x1b]1337;SetUserVar=SyncKey=c3luYw==\x07".to_vec();
+        let reader_thread = thread::spawn(move || {
+            read_from_pane_pty(weak_pane, None, Box::new(Cursor::new(payload)));
+        });
+
+        reader_thread.join().unwrap();
+        drain_main_thread_queue(&executor);
+
+        assert_eq!(collect_printed_text(&actions.lock()), "hello");
+        assert_eq!(
+            *events.lock(),
+            vec![
+                // Entering synchronized output (?2026h) immediately flushes the mode set.
+                ObservedEvent::PaneOutput { pane_present: true },
+                // Held text + OSC 1337 actions are flushed on socketpair EOF before close.
+                ObservedEvent::UserVar {
+                    name: "SyncKey".to_string(),
+                    value: "sync".to_string(),
+                    pane_present: true,
+                },
+                ObservedEvent::PaneOutput { pane_present: true },
+                ObservedEvent::PaneRemoved,
+            ]
+        );
+    }
+
+    /// If the pane is removed from the mux before the PTY reaches EOF (causing
+    /// `dead` to be set by the parser thread), `read_from_pane_pty` must exit
+    /// promptly without deadlocking on joining the parser thread.
+    #[test]
+    fn read_from_pane_pty_exits_cleanly_when_pane_removed_early() {
+        struct ChannelReader {
+            started: Option<mpsc::Sender<()>>,
+            rx: mpsc::Receiver<Vec<u8>>,
+        }
+
+        impl Read for ChannelReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(started) = self.started.take() {
+                    let _ = started.send(());
+                }
+                match self.rx.recv() {
+                    Ok(chunk) => {
+                        let n = chunk.len().min(buf.len());
+                        buf[..n].copy_from_slice(&chunk[..n]);
+                        Ok(n)
+                    }
+                    Err(_) => Ok(0),
+                }
+            }
+        }
+
+        let _lock = MUX_TEST_LOCK.lock();
+        let executor = promise::spawn::SimpleExecutor::new();
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let _guard = MuxShutdownGuard;
+
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let pane: Arc<dyn Pane> =
+            Arc::new(TestPane::new(ExitBehavior::Close, Arc::clone(&actions)));
+        let pane_id = pane.pane_id();
+        let weak_pane = Arc::downgrade(&pane);
+        mux.panes.write().insert(pane_id, pane);
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (chunk_tx, chunk_rx) = mpsc::channel();
+        let reader_thread = thread::spawn(move || {
+            read_from_pane_pty(
+                weak_pane,
+                None,
+                Box::new(ChannelReader {
+                    started: Some(started_tx),
+                    rx: chunk_rx,
+                }),
+            );
+        });
+
+        // Wait until `read_from_pane_pty` has entered its read loop so the
+        // removal happens mid-stream rather than before the initial upgrade.
+        started_rx.recv().unwrap();
+
+        // Remove the pane before sending data so `pane.upgrade()` returns None
+        // inside `send_actions_to_mux` and sets `dead = true`.
+        mux.remove_pane(pane_id);
+        let _ = chunk_tx.send(b"after-removal".to_vec());
+        drop(chunk_tx);
+
+        reader_thread.join().unwrap();
+        drain_main_thread_queue(&executor);
+
+        assert!(actions.lock().is_empty());
     }
 }
