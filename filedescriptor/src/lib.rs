@@ -399,9 +399,73 @@ pub fn poll(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize> {
     poll_impl(pfd, duration)
 }
 
+/// Converts a `poll` timeout to the whole milliseconds that `poll(2)` and
+/// `WSAPoll` take: `None` (wait forever) becomes -1, and anything else is
+/// rounded up and capped at `c_int::MAX`. Rounding up matters to callers that
+/// poll again for whatever time is left: truncating would turn a remainder
+/// under one millisecond into a zero timeout, and such a caller would then
+/// spin until its deadline passes.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn poll_timeout_millis(duration: Option<Duration>) -> libc::c_int {
+    match duration {
+        None => -1,
+        Some(wait) => {
+            let nanos = wait.as_nanos();
+            let millis = nanos / 1_000_000 + u128::from(nanos % 1_000_000 != 0);
+            millis.min(libc::c_int::MAX as u128) as libc::c_int
+        }
+    }
+}
+
 /// Create a pair of connected sockets
 ///
 /// This implementation creates a pair of SOCK_STREAM sockets.
 pub fn socketpair() -> Result<(FileDescriptor, FileDescriptor)> {
     socketpair_impl()
+}
+
+#[cfg(test)]
+mod poll_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn poll_timeout_millis_rounds_up_and_saturates() {
+        // A timeout with a sub-millisecond part must not become a shorter
+        // whole-millisecond one: truncating 999µs to 0 makes poll return at once.
+        assert_eq!(poll_timeout_millis(None), -1);
+        assert_eq!(poll_timeout_millis(Some(Duration::from_millis(0))), 0);
+        assert_eq!(poll_timeout_millis(Some(Duration::from_nanos(1))), 1);
+        assert_eq!(poll_timeout_millis(Some(Duration::from_micros(999))), 1);
+        assert_eq!(poll_timeout_millis(Some(Duration::from_millis(1))), 1);
+        assert_eq!(
+            poll_timeout_millis(Some(Duration::from_micros(99_400))),
+            100
+        );
+        assert_eq!(
+            poll_timeout_millis(Some(Duration::from_secs(u64::MAX))),
+            libc::c_int::MAX
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn poll_waits_out_a_sub_millisecond_timeout() {
+        // Nothing is ready on `reader`, so poll must wait out the whole 500µs
+        // rather than return at once with a timeout truncated to zero.
+        use std::os::unix::io::AsRawFd;
+        let (_writer, reader) = socketpair().unwrap();
+        let mut pfd = [pollfd {
+            fd: reader.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }];
+        let timeout = Duration::from_micros(500);
+        let start = std::time::Instant::now();
+        assert_eq!(poll(&mut pfd, Some(timeout)).unwrap(), 0);
+        assert!(
+            start.elapsed() >= timeout,
+            "returned after {:?}",
+            start.elapsed()
+        );
+    }
 }
