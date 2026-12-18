@@ -384,24 +384,10 @@ impl MasterPty for UnixMasterPty {
 }
 
 /// Represents the master end of a pty.
-/// EOT will be sent, and then the file descriptor will be closed when
-/// the Pty is dropped.
+/// Dropping the writer closes its copy of the file descriptor;
+/// nothing is written to the pty.
 struct UnixMasterWriter {
     fd: PtyFd,
-}
-
-impl Drop for UnixMasterWriter {
-    fn drop(&mut self) {
-        let mut t: libc::termios = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-        if unsafe { libc::tcgetattr(self.fd.0.as_raw_fd(), &mut t) } == 0 {
-            // EOF is only interpreted after a newline, so if it is set,
-            // we send a newline followed by EOF.
-            let eot = t.c_cc[libc::VEOF];
-            if eot != 0 {
-                let _ = self.fd.0.write_all(&[b'\n', eot]);
-            }
-        }
-    }
 }
 
 impl Write for UnixMasterWriter {
@@ -410,5 +396,34 @@ impl Write for UnixMasterWriter {
     }
     fn flush(&mut self) -> Result<(), io::Error> {
         self.fd.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pane's writer is dropped when the pane is closed. If that
+    /// ended the line the user was still typing, the program on the
+    /// other end would read it as if enter had been pressed.
+    /// <https://github.com/wezterm/wezterm/issues/7898>
+    #[test]
+    fn writer_drop_leaves_unfinished_line_alone() {
+        let (mut master, mut slave) = openpty(PtySize::default()).unwrap();
+
+        let mut writer = master.take_writer().unwrap();
+        writer.write_all(b"unfinished").unwrap();
+        drop(writer);
+
+        // The slave is in canonical mode, so a read returns one whole
+        // line. Finish the line now: what was typed before the drop
+        // must still be the start of it.
+        master.fd.write_all(b" line\n").unwrap();
+        let mut buf = [0u8; 64];
+        let len = slave.fd.read(&mut buf).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf[..len]).unwrap(),
+            "unfinished line\n"
+        );
     }
 }
