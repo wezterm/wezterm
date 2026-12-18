@@ -226,7 +226,12 @@ impl crate::TermWindow {
         // do a per-pane scrollbar.  That will require more extensive
         // changes to ScrollHit, mouse positioning, PositionedPane
         // and tab size calculation.
-        if pos.is_active && self.show_scroll_bar {
+        // When there is nothing beyond the viewport to scroll to (the
+        // alternate screen, which has no scrollback, or a pane that has
+        // not yet filled its first screen), the thumb would span the
+        // whole track and carry no information, so neither draw it nor
+        // register it for mouse hit-testing.
+        if pos.is_active && self.show_scroll_bar && dims.scrollback_rows > dims.viewport_rows {
             let thumb_y_offset = top_bar_height as usize + border.top.get();
 
             let min_height = self.min_scroll_bar_height();

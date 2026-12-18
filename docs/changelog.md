@@ -38,6 +38,8 @@ As features stabilize some brief notes about them will accumulate here.
 * DECRQCRA is now disabled by default to prevent silent screen scraping.
   Set `enable_checksum_rectangular_area = true` to re-enable it.
   Thanks to @jquast! #7701
+* The scrollbar is now hidden when there's nothing to scroll, such as in vim,
+  less or htop, or before a pane's output fills the screen. #4331
 * Wayland: currently being reimplemented, it maybe more unstable than usual.
   Please file GH issues for any problems you see.
   Many thanks to @tzx and @tmccombs! #4777 #5781
