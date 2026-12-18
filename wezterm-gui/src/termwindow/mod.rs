@@ -948,7 +948,15 @@ impl TermWindow {
                 Ok(true)
             }
             WindowEvent::MouseEvent(event) => {
-                self.mouse_event_impl(event, window);
+                self.mouse_event_impl(event, window, false);
+                Ok(true)
+            }
+            WindowEvent::TouchScroll(event) => {
+                // Wheel bindings read the delta from current_mouse_event.
+                // Restore the pointer location once the binding has run.
+                let pointer = self.current_mouse_event.take();
+                self.mouse_event_impl(event, window, true);
+                self.current_mouse_event = pointer;
                 Ok(true)
             }
             WindowEvent::MouseLeave => {

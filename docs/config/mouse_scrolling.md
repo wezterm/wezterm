@@ -29,6 +29,17 @@ when unset, it repeats the scroll amount like on the primary screen.
 It can be a single number for both axes, or a `{ vertical = ..., horizontal = ... }`
 table to set them separately; `0` on an axis disables the emulation there.
 
+## Touchscreen scrolling on Wayland
+
+When using the [Wayland backend](lua/config/enable_wayland.md), drag one finger
+down to see older lines or up to return towards the bottom. Flick and lift to
+keep scrolling, then touch the terminal again to stop. Dragging over the tab
+bar does not switch tabs.
+
+Touchscreen drags use the vertical wheel bindings for the pane under your
+finger. Travel is measured in logical pixels, independently of
+`mouse_scroll_factor`. This does not add tap-to-click or pinch gestures.
+
 ## Mouse reporting differences
 
 Applications that request mouse reporting (many TUIs) see any scroll as a single wheel increment.
