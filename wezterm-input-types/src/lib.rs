@@ -1788,7 +1788,20 @@ impl KeyEvent {
         let generated_text =
             if self.key_is_down && flags.contains(KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT) {
                 match &self.key {
-                    Char(c) => format!(";{}", *c as u32),
+                    Char(c) => {
+                        // The associated text must not contain control codes,
+                        // such as those that CTRL makes from keys like 'a'.
+                        // https://sw.kovidgoyal.net/kitty/keyboard-protocol/#text-as-code-points
+                        let text = match ctrl_mapping(*c) {
+                            Some(ctrl) if self.modifiers.contains(Modifiers::CTRL) => ctrl,
+                            _ => *c,
+                        };
+                        if text.is_control() {
+                            String::new()
+                        } else {
+                            format!(";{}", *c as u32)
+                        }
+                    }
                     KeyCode::Numpad(n) => format!(";{}", '0' as u32 + *n as u32),
                     Composed(s) => {
                         let mut codepoints = ";".to_string();
@@ -3280,5 +3293,45 @@ mod test {
             .encode_kitty(flags),
             "\x1b[27;1:3u".to_string()
         );
+    }
+
+    /// The associated text must not contain control codes.
+    /// https://sw.kovidgoyal.net/kitty/keyboard-protocol/#text-as-code-points
+    #[test]
+    fn encode_issue_8149() {
+        let flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES
+            | KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            | KittyKeyboardFlags::REPORT_ASSOCIATED_TEXT;
+
+        let encode = |key: KeyCode, modifiers: Modifiers| {
+            KeyEvent {
+                key,
+                modifiers,
+                leds: KeyboardLedStatus::empty(),
+                repeat_count: 1,
+                key_is_down: true,
+                raw: None,
+                #[cfg(windows)]
+                win32_uni_char: None,
+            }
+            .encode_kitty(flags)
+        };
+
+        // Ctrl turns these keys into control codes: no text
+        assert_eq!(encode(KeyCode::Char('a'), Modifiers::CTRL), "\x1b[97;5u");
+        assert_eq!(
+            encode(KeyCode::Char('A'), Modifiers::CTRL | Modifiers::SHIFT),
+            "\x1b[97;6u"
+        );
+        assert_eq!(encode(KeyCode::Char('['), Modifiers::CTRL), "\x1b[91;5u");
+        assert_eq!(encode(KeyCode::Char('\r'), Modifiers::NONE), "\x1b[13;1u");
+
+        // Keys that still generate text keep it
+        assert_eq!(encode(KeyCode::Char('a'), Modifiers::ALT), "\x1b[97;3;97u");
+        assert_eq!(
+            encode(KeyCode::Char('ф'), Modifiers::CTRL),
+            "\x1b[1092;5;1092u"
+        );
+        assert_eq!(encode(KeyCode::Char('1'), Modifiers::CTRL), "\x1b[49;5;49u");
     }
 }
