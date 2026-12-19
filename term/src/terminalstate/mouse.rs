@@ -1,3 +1,4 @@
+use crate::config::ScrollEmulationAxisMode;
 use crate::input::*;
 use crate::terminalstate::MouseEncoding;
 use crate::TerminalState;
@@ -120,17 +121,25 @@ impl TerminalState {
             self.encode_x10_or_utf8(event, button)?;
         } else if self.screen.is_alt_screen_active() {
             // Send cursor keys instead (equivalent to xterm's alternateScroll mode)
-            for _ in 0..self.config.alternate_buffer_wheel_scroll_speed() {
-                self.key_down(
-                    match event.button {
-                        MouseButton::WheelDown(_) => KeyCode::DownArrow,
-                        MouseButton::WheelUp(_) => KeyCode::UpArrow,
-                        MouseButton::WheelLeft(_) => KeyCode::LeftArrow,
-                        MouseButton::WheelRight(_) => KeyCode::RightArrow,
-                        _ => bail!("unexpected mouse event"),
-                    },
-                    KeyModifiers::default(),
-                )?;
+            let (count, key, is_horizontal) = match event.button {
+                MouseButton::WheelDown(n) => (n, KeyCode::DownArrow, false),
+                MouseButton::WheelUp(n) => (n, KeyCode::UpArrow, false),
+                MouseButton::WheelLeft(n) => (n, KeyCode::LeftArrow, true),
+                MouseButton::WheelRight(n) => (n, KeyCode::RightArrow, true),
+                _ => bail!("unexpected mouse event"),
+            };
+            let scroll_emulation = self.config.alternate_buffer_scroll_emulation();
+            let axis_mode = if is_horizontal {
+                scroll_emulation.horizontal
+            } else {
+                scroll_emulation.vertical
+            };
+            let key_count = match axis_mode {
+                ScrollEmulationAxisMode::MatchPrimary => count,
+                ScrollEmulationAxisMode::Count(n) => usize::from(n),
+            };
+            for _ in 0..key_count {
+                self.key_down(key, KeyModifiers::default())?;
             }
         }
         Ok(())
