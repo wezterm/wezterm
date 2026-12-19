@@ -572,7 +572,7 @@ impl ParsedFont {
     }
 
     pub fn matches_name(&self, attr: &FontAttributes) -> bool {
-        if attr.family == self.names.family {
+        if attr.family.eq_ignore_ascii_case(&self.names.family) {
             return true;
         }
         if let Some(path) = self.handle.path_str() {
@@ -585,7 +585,7 @@ impl ParsedFont {
 
     pub fn matches_alias(&self, attr: &FontAttributes) -> bool {
         for a in &self.names.aliases {
-            if *a == attr.family {
+            if a.eq_ignore_ascii_case(&attr.family) {
                 return true;
             }
         }
@@ -593,11 +593,11 @@ impl ParsedFont {
     }
 
     pub fn matches_full_or_ps_name(&self, attr: &FontAttributes) -> bool {
-        if attr.family == self.names.full_name {
+        if attr.family.eq_ignore_ascii_case(&self.names.full_name) {
             return true;
         }
         if let Some(ps) = self.names.postscript_name.as_ref() {
-            if attr.family == *ps {
+            if attr.family.eq_ignore_ascii_case(ps) {
                 return true;
             }
         }
@@ -939,4 +939,40 @@ pub(crate) fn parse_and_collect_font_info(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_names_ignore_ascii_case_but_paths_do_not() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../assets/fonts/JetBrainsMono-Regular.ttf"
+        );
+        let source = FontDataSource::OnDisk(path.into());
+        let mut fonts = vec![];
+        parse_and_collect_font_info(&source, &mut fonts, FontOrigin::FontDirs).unwrap();
+        let font = fonts.first_mut().unwrap();
+        font.names.aliases.push("Example Alias".into());
+
+        // Explicit paths must stay distinct even if they differ only by case.
+        assert!(font.matches_name(&FontAttributes::new(path)));
+        assert!(!font.matches_name(&FontAttributes::new(
+            &path.replace("JetBrainsMono-Regular.ttf", "jetbrainsmono-regular.ttf")
+        )));
+        for name in [
+            &font.names.family,
+            &font.names.full_name,
+            font.names.postscript_name.as_ref().unwrap(),
+            font.names.aliases.last().unwrap(),
+        ] {
+            let lowercase = name.to_ascii_lowercase();
+            assert!(
+                font.matches_name(&FontAttributes::new(&lowercase)),
+                "{lowercase}"
+            );
+        }
+    }
 }

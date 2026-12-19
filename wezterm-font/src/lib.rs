@@ -1130,3 +1130,31 @@ impl FontConfiguration {
         self.inner.match_style(config, attrs)
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_text_family_names_are_case_insensitive_in_fallbacks() {
+        let config = FontConfigInner::new(Some(ConfigHandle::default_config()), 72).unwrap();
+
+        // Use system fonts so the test does not depend on vendored font features.
+        for (primary, fallback, expected) in [
+            ("menlo", "Helvetica", ["Menlo", "Helvetica"]),
+            ("Helvetica", "Menlo", ["Helvetica", "Menlo"]),
+            ("Helvetica", "menlo", ["Helvetica", "Menlo"]),
+        ] {
+            let mut fallback_attr = FontAttributes::new(fallback);
+            fallback_attr.is_fallback = true;
+            let (fonts, _) = config
+                .resolve_font_helper_impl(&[FontAttributes::new(primary), fallback_attr], 12)
+                .unwrap();
+            let families: Vec<_> = fonts
+                .iter()
+                .map(|font| font.names().family.as_str())
+                .collect();
+            assert_eq!(families, expected, "requested {primary:?}, {fallback:?}");
+        }
+    }
+}
