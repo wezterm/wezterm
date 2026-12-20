@@ -83,7 +83,6 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
-mod tabrename;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -447,8 +446,6 @@ pub struct TermWindow {
     dragging: Option<(UIItem, MouseEvent)>,
 
     modal: RefCell<Option<Rc<dyn Modal>>>,
-    modal_keys_down: std::collections::HashSet<u32>,
-    last_tab_press: Option<TabId>,
 
     event_states: HashMap<String, EventState>,
     pub current_event: Option<Value>,
@@ -537,10 +534,6 @@ impl TermWindow {
 
         if self.focused.is_none() {
             self.last_mouse_click = None;
-            self.last_tab_press = None;
-            if let Some(modal) = self.get_modal() {
-                modal.focus_lost(self);
-            }
             self.current_mouse_buttons.clear();
             self.current_mouse_capture = None;
             self.is_click_to_focus_window = false;
@@ -548,22 +541,6 @@ impl TermWindow {
             for state in self.pane_state.borrow_mut().values_mut() {
                 state.mouse_terminal_coords.take();
             }
-        }
-
-        #[cfg(windows)]
-        if focused {
-            // Key-up may have gone to another application. Reconcile only
-            // keys captured by the editor, using this thread's input queue.
-            keyevent::retain_held_keys(&mut self.modal_keys_down, |vk| unsafe {
-                winapi::um::winuser::GetKeyState(vk as i32) < 0
-            });
-        }
-
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if focused && !self.modal_keys_down.is_empty() {
-            Connection::get()
-                .unwrap()
-                .retain_held_keys(&mut self.modal_keys_down);
         }
 
         // Reset the cursor blink phase
@@ -815,8 +792,6 @@ impl TermWindow {
             is_click_to_focus_window: false,
             key_table_state: KeyTableState::default(),
             modal: RefCell::new(None),
-            modal_keys_down: std::collections::HashSet::new(),
-            last_tab_press: None,
             opengl_info: None,
         };
 
@@ -931,21 +906,6 @@ impl TermWindow {
         window: &Window,
     ) -> anyhow::Result<bool> {
         log::debug!("{event:?}");
-        if let Some(modal) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
-            match &event {
-                WindowEvent::DroppedString(text) => {
-                    if let Some(line) = tabrename::pasted_title(text) {
-                        modal.text_input(line, self)?;
-                    }
-                    window.invalidate();
-                    return Ok(true);
-                }
-                // File/URL drops are pane operations. They must not paste into
-                // a shell while a graphical text field owns the input.
-                WindowEvent::DroppedFile(_) | WindowEvent::DroppedUrl(_) => return Ok(true),
-                _ => {}
-            }
-        }
         match event {
             WindowEvent::Destroyed => {
                 // Ensure that we cancel any overlays we had running, so
@@ -1898,15 +1858,7 @@ impl TermWindow {
         }
     }
 
-    pub fn set_modal(&mut self, modal: Rc<dyn Modal>) {
-        if let Some(current) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
-            // Replacing a text editor is a focus change: settle its edit first.
-            // It may retain focus to receive an unfinished IME composition.
-            current.focus_lost(self);
-            if self.get_modal().is_some() {
-                return;
-            }
-        }
+    pub fn set_modal(&self, modal: Rc<dyn Modal>) {
         self.modal.borrow_mut().replace(modal);
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
@@ -2160,10 +2112,6 @@ impl TermWindow {
 
     fn update_text_cursor(&mut self, pos: &PositionedPane) {
         if let Some(win) = self.window.as_ref() {
-            if let Some(rect) = self.get_modal().and_then(|modal| modal.text_cursor_rect()) {
-                win.set_text_cursor_position(rect);
-                return;
-            }
             let cursor = pos.pane.get_cursor_position();
             let top = pos.pane.get_dimensions().physical_top;
             let tab_bar_height = if self.show_tab_bar && !self.config.tab_bar_at_bottom {
@@ -2384,16 +2332,19 @@ impl TermWindow {
             None => return,
         };
 
-        self.show_rename_tab_for(tab.tab_id());
-    }
-
-    fn show_rename_tab_for(&mut self, tab_id: TabId) {
-        if self.get_modal().is_some() || self.tab_state(tab_id).overlay.is_some() {
+        // Leave an existing tab-wide overlay and its input intact.
+        if self.tab_state(tab.tab_id()).overlay.is_some() {
             return;
         }
-        if let Some(editor) = tabrename::TabRename::new(self, tab_id) {
-            self.set_modal(Rc::new(editor));
-        }
+
+        // Do not freeze a pane's automatic title into a custom title.
+        let window_id = self.mux_window_id;
+        let initial_value = tab.get_title();
+        let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
+            crate::overlay::prompt::show_rename_tab_overlay(term, window_id, tab_id, initial_value)
+        });
+        self.assign_overlay(tab.tab_id(), overlay);
+        promise::spawn::spawn(future).detach();
     }
 
     fn show_confirmation(&mut self, args: &Confirmation) {
@@ -3214,12 +3165,6 @@ impl TermWindow {
                 );
             }
             PaneSelect(args) => {
-                if let Some(current) = self.get_modal().filter(|modal| modal.captures_keyboard()) {
-                    current.focus_lost(self);
-                    if self.get_modal().is_some() {
-                        return Ok(PerformAssignmentResult::Handled);
-                    }
-                }
                 let modal = crate::termwindow::paneselect::PaneSelector::new(self, args);
                 self.set_modal(Rc::new(modal));
             }

@@ -91,29 +91,6 @@ impl Connection {
         }
     }
 
-    /// Key releases may have gone to a different window while unfocused.
-    pub fn retain_held_keys(&self, keys: &mut std::collections::HashSet<u32>) {
-        match self {
-            Self::X11(x) => {
-                let conn = x.conn();
-                if let Ok(reply) = conn.wait_for_reply(conn.send_request(&xcb::x::QueryKeymap {})) {
-                    keys.retain(|&code| {
-                        let byte = (code / 8) as usize;
-                        reply
-                            .keys()
-                            .get(byte)
-                            .map_or(false, |bits| bits & (1 << (code % 8)) != 0)
-                    });
-                } else {
-                    keys.clear();
-                }
-            }
-            // Wayland cancels its local repeat timer on keyboard leave.
-            #[cfg(feature = "wayland")]
-            Self::Wayland(_) => keys.clear(),
-        }
-    }
-
     pub(crate) fn x11(&self) -> Rc<XConnection> {
         match self {
             Self::X11(x) => Rc::clone(x),

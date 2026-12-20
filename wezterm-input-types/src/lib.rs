@@ -1326,10 +1326,6 @@ pub struct RawKeyEvent {
     /// The OS and hardware dependent key code for the key
     pub raw_code: u32,
 
-    /// Whether this key-down is an auto-repeat, when the platform tells us.
-    /// Independent of how many characters are delivered by this event.
-    pub is_repeat: Option<bool>,
-
     /// The *other* OS and hardware dependent key code for the key
     #[cfg(windows)]
     pub scan_code: u32,
@@ -2500,7 +2496,6 @@ mod test {
                     handled: Handled::new(),
                     key_is_down: true,
                     raw_code: 0,
-                    is_repeat: None,
                     leds: KeyboardLedStatus::empty(),
                     phys_code: Some(PhysKeyCode::I),
                     #[cfg(windows)]
@@ -2623,7 +2618,6 @@ mod test {
             leds: KeyboardLedStatus::empty(),
             phys_code: phys,
             raw_code: 0,
-            is_repeat: None,
             #[cfg(windows)]
             scan_code: 0,
             repeat_count: 1,
