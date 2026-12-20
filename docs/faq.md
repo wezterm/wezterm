@@ -176,6 +176,26 @@ issue](https://github.com/wezterm/wezterm/issues) and include the `xxd` hexdump,
 and output from `env` and any other pertinent information about what you're
 trying and why it doesn't match your expectations.
 
+## Why does moving the mouse type characters after an SSH disconnect?
+
+If moving the mouse types text like `35;41;11M` at your local shell prompt,
+a remote application may have enabled mouse reporting. If the SSH connection
+drops, the application can't send the escape sequences to turn reporting off.
+WezTerm continues sending mouse events, and your shell may display parts of
+those events as text.
+
+Once you're back at the local prompt, keep the mouse still and press
+`Ctrl-C` to discard any pending input. In a POSIX shell, Bash or Zsh, run:
+
+```sh
+printf '\033[?1003l\033[?1002l\033[?1000l\033[?1006l'
+```
+
+This disables mouse motion and button reporting and resets SGR mouse
+encoding without clearing the screen. If other terminal modes are also
+affected, the [ResetTerminal](config/lua/keyassignment/ResetTerminal.md)
+action performs a broader reset that also clears the display.
+
 ## I have `set convert-meta on` in my `~/.inputrc` and latin characters are broken!?
 
 That setting causes Readline to re-encode latin-1 and other characters
