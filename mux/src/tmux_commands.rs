@@ -1277,7 +1277,7 @@ mod test {
     }
 
     // A name with inner, repeated and trailing spaces is kept verbatim and
-    // doesn't shift the other fields (the original bug).
+    // doesn't shift the other fields.
     #[test]
     fn list_windows_line_name_with_spaces() {
         let item =
