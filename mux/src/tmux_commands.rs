@@ -768,7 +768,6 @@ impl TmuxCommand for ListAllPanes {
 /// Fields are separated by spaces, so only the final field may contain
 /// spaces: it absorbs the rest of the line. `window_name` is free-form text
 /// and must therefore stay last; every other field must be space-free.
-/// This is enforced by `list_windows_fields_free_text_last`.
 const LIST_WINDOWS_FIELDS: &[&str] = &[
     "session_id",
     "window_id",
@@ -789,7 +788,7 @@ fn list_windows_format() -> String {
         .join(" ")
 }
 
-/// Parse one line of `list-windows` output produced with `list_windows_format()`.
+/// Parse one line of `list-windows` output.
 fn parse_list_windows_line(line: &str) -> anyhow::Result<WindowItem> {
     let values: Vec<&str> = line.splitn(LIST_WINDOWS_FIELDS.len(), ' ').collect();
     if values.len() != LIST_WINDOWS_FIELDS.len() {
@@ -842,9 +841,8 @@ fn parse_list_windows_line(line: &str) -> anyhow::Result<WindowItem> {
     })
 }
 
-/// Parse the full `list-windows` output, optionally keeping only `window_id`.
-/// A line that fails to parse is logged and skipped rather than discarding
-/// every window: one odd window must not prevent the others from syncing.
+/// Parse a full `list-windows` output, optionally keeping only the line about `window_id`.
+/// A line that fails to parse is logged and skipped.
 fn parse_list_windows_output(output: &str, window_id: Option<TmuxWindowId>) -> Vec<WindowItem> {
     let mut items = vec![];
     for line in output.split('\n') {
@@ -1239,6 +1237,8 @@ mod test {
 
     const LAYOUT: &str = "b25d,80x24,0,0,3";
 
+    // window_name is free text that may contain spaces, so it must be the last
+    // field; a duplicated field would make the lookup by name ambiguous.
     #[test]
     fn list_windows_fields_free_text_last() {
         assert_eq!(LIST_WINDOWS_FIELDS.last(), Some(&"window_name"));
@@ -1246,6 +1246,7 @@ mod test {
         assert_eq!(unique.len(), LIST_WINDOWS_FIELDS.len());
     }
 
+    // The exact command sent to tmux, so a change to the field list is visible here.
     #[test]
     fn list_windows_command_format() {
         let cmd = ListAllWindows {
@@ -1260,6 +1261,7 @@ mod test {
         );
     }
 
+    // Every field of an ordinary line lands in the right place.
     #[test]
     fn list_windows_line_simple_name() {
         let item = parse_list_windows_line(&format!("$1 @2 80 24 1 {LAYOUT} 2000 bash")).unwrap();
@@ -1274,6 +1276,8 @@ mod test {
         assert_eq!(item.window_name, "bash");
     }
 
+    // A name with inner, repeated and trailing spaces is kept verbatim and
+    // doesn't shift the other fields (the original bug).
     #[test]
     fn list_windows_line_name_with_spaces() {
         let item =
@@ -1285,18 +1289,22 @@ mod test {
         assert_eq!(item.window_name, "nate@dev01: ~/a  b ");
     }
 
+    // An empty window name is valid and parses as "".
     #[test]
     fn list_windows_line_empty_name() {
         let item = parse_list_windows_line(&format!("$0 @5 80 24 0 {LAYOUT} 2000 ")).unwrap();
         assert_eq!(item.window_name, "");
     }
 
+    // A truncated line is an error, not a panic.
     #[test]
     fn list_windows_line_too_few_fields() {
         assert!(parse_list_windows_line(&format!("$0 @5 80 24 0 {LAYOUT}")).is_err());
         assert!(parse_list_windows_line("b").is_err());
     }
 
+    // A bad line is skipped while the other windows still parse, and filtering
+    // by window id keeps only the matching window.
     #[test]
     fn list_windows_output_skips_bad_lines() {
         // A pre-3.7 `new-window -n $'a\nb'` name splits one record over two
