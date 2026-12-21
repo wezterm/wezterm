@@ -32,15 +32,15 @@ system dark mode or light mode appearance, see the example in
 
 ### Precedence of `colors` vs `color_schemes`
 
-The `color_scheme` option takes precedence over the `colors` section below,
-and is mutually exclusive with it. If you want to merge/override colors
-you need to use [wezterm.color.get_default_colors()](lua/wezterm.color/get_default_colors.md) and explicitly merge them.
+Since version `20220903-194523-3bb1ed61`, WezTerm uses the selected
+`color_scheme` as the base palette and applies the `colors` entries you set
+as overrides. For example, `config.colors.visual_bell` can override just the
+bell color while leaving the rest of the named scheme intact.
 
-{{since('20220903-194523-3bb1ed61')}}
-
-The behavior has been changed so that the `color_scheme` you have selected, if
-any, is used to define the colors, and then any colors you define in the
-`colors` section will override those colors.
+In earlier versions, `color_scheme` took precedence over `colors`. To combine
+them on those versions, use
+[wezterm.color.get_default_colors()](lua/wezterm.color/get_default_colors.md)
+and explicitly merge your overrides.
 
 ### Defining your own colors
 
