@@ -140,13 +140,13 @@ are broken out below.
 
 #### Graphic Rendition (SGR)
 
-SGR sequences are of the form `CSI DIGITS [; DIGITS ]+ m`.  That is, any number
-of semicolon separated numbers, terminated by the `m` codepoint.  There are a handful
-of slightly more modern sequences that use colon `:` codepoints to encode additional
-context.
+An SGR sequence begins with `CSI` and ends with `m`. Semicolons separate
+parameters, and colons separate subparameters within a parameter. For example,
+`CSI 1;4:3 m` sets bold and curly underline: `1` is the first parameter, and
+`4:3` is the second, with subparameter `3` selecting the underline style.
 
-The digits map to one of the codes in the table below, which manipulate the
-presentation attributes of subsequently printed characters.
+The codes in the table below set presentation attributes of subsequently
+printed characters.
 
 It is valid to omit the code number; for example `CSI m` is equivalent to `CSI
 0 m` which resets the presentation attributes.
@@ -218,12 +218,10 @@ It is valid to omit the code number; for example `CSI m` is equivalent to `CSI
 |106  |BackgroundBrightCyan|Sets the background color to Bright Cyan, which is palette index 14|
 |107  |BackgroundBrightWhite|Sets the background color to Bright White, which is palette index 15|
 
-There are a handful of additional SGR codes that allow setting extended colors;
-unlike the codes above, which are activated by a single numeric parameter out
-of SGR sequence, these the extended color codes require multiple parameters.
-The canonical representation of these sequences is to have the multiple
-parameters be separated by colons (`:`), but for compatibility reasons WezTerm
-also accepts an ambiguous semicolon (`;`) separated variation.  The colon form
+The extended color codes take arguments such as a palette index or RGB values.
+In the canonical form, those arguments are colon-separated subparameters of the
+color code. For compatibility, WezTerm also accepts an ambiguous semicolon (`;`)
+form that passes them as separate parameters. The colon form
 is unambiguous and should be preferred; the semicolon form should not be used
 by new applications and is not documented here in the interest of avoiding
 accidental new implementations.
