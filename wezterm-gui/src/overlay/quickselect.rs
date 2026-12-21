@@ -265,6 +265,39 @@ struct MatchResult {
     label: String,
 }
 
+fn search_range(
+    args: &QuickSelectArguments,
+    viewport: Option<StableRowIndex>,
+    dims: RenderableDimensions,
+) -> Range<StableRowIndex> {
+    let mut top = viewport.unwrap_or(dims.physical_top);
+    let scope = if args.viewport_only {
+        // Resizing or evicting scrollback can invalidate a saved position.
+        top = top.clamp(dims.scrollback_top, dims.physical_top);
+        0
+    } else {
+        args.scope_lines.unwrap_or(1000).max(dims.viewport_rows)
+    };
+    top.saturating_sub(scope as StableRowIndex)
+        ..top + (dims.viewport_rows + scope) as StableRowIndex
+}
+
+fn retain_visible_matches(
+    results: &mut Vec<SearchResult>,
+    range: Range<StableRowIndex>,
+    cols: usize,
+) {
+    // Pane search expands the range to include whole wrapped lines.
+    results.retain_mut(|res| {
+        // An exclusive end at column zero belongs to the preceding row.
+        if res.end_x == 0 && res.end_y > res.start_y {
+            res.end_y -= 1;
+            res.end_x = cols;
+        }
+        range.contains(&res.start_y) && range.contains(&res.end_y)
+    });
+}
+
 struct QuickSelectRenderable {
     delegate: Arc<dyn Pane>,
     /// The text that the user entered
@@ -276,6 +309,7 @@ struct QuickSelectRenderable {
     selection: String,
 
     viewport: Option<StableRowIndex>,
+    search_range: Arc<Range<StableRowIndex>>,
     last_bar_pos: Option<StableRowIndex>,
 
     dirty_results: RangeSet<StableRowIndex>,
@@ -344,6 +378,7 @@ impl QuickSelectOverlay {
             by_label: HashMap::new(),
             dirty_results: RangeSet::default(),
             viewport,
+            search_range: Arc::new(0..0),
             last_bar_pos: None,
             window,
             result_pos: None,
@@ -373,6 +408,9 @@ impl QuickSelectOverlay {
                 render.dirty_results.add(*pos);
             }
             render.viewport = viewport;
+            if render.args.viewport_only {
+                render.update_search(false);
+            }
         }
     }
 }
@@ -801,6 +839,11 @@ impl Pane for QuickSelectOverlay {
 impl QuickSelectRenderable {
     fn compute_search_row(&self) -> StableRowIndex {
         let dims = self.delegate.get_dimensions();
+        if self.args.viewport_only {
+            return search_range(&self.args, self.viewport, dims)
+                .end
+                .saturating_sub(1);
+        }
         let top = self.viewport.unwrap_or_else(|| dims.physical_top);
         let bottom = (top + dims.viewport_rows as StableRowIndex).saturating_sub(1);
         bottom
@@ -821,16 +864,18 @@ impl QuickSelectRenderable {
 
     fn check_for_resize(&mut self) {
         let dims = self.delegate.get_dimensions();
-        if dims.cols == self.width && dims.viewport_rows == self.height {
+        if dims.cols == self.width
+            && dims.viewport_rows == self.height
+            && (!self.args.viewport_only
+                || *self.search_range == search_range(&self.args, self.viewport, dims))
+        {
             return;
         }
 
         self.width = dims.cols;
         self.height = dims.viewport_rows;
 
-        let pos = self.result_pos;
         self.update_search(false);
-        self.result_pos = pos;
     }
 
     fn recompute_results(&mut self) {
@@ -921,6 +966,7 @@ impl QuickSelectRenderable {
 
         self.results.clear();
         self.by_line.clear();
+        self.by_label.clear();
         self.result_pos.take();
 
         let bar_pos = self.compute_search_row();
@@ -930,16 +976,19 @@ impl QuickSelectRenderable {
             let pane: Arc<dyn Pane> = self.delegate.clone();
             let window = self.window.clone();
             let pattern = self.pattern.clone();
-            let scope = self.args.scope_lines;
-            let viewport = self.viewport;
+            let dims = pane.get_dimensions();
+            let viewport_only = self.args.viewport_only;
+            let range = Arc::new(search_range(&self.args, self.viewport, dims));
+            if viewport_only && range.start != self.viewport.unwrap_or(dims.physical_top) {
+                self.set_viewport(Some(range.start));
+            }
+            self.search_range = Arc::clone(&range);
             promise::spawn::spawn(async move {
-                let dims = pane.get_dimensions();
-                let scope = scope.unwrap_or(1000).max(dims.viewport_rows);
-                let top = viewport.unwrap_or(dims.physical_top);
-                let range = top.saturating_sub(scope as StableRowIndex)
-                    ..top + (dims.viewport_rows + scope) as StableRowIndex;
                 let limit = None;
-                let mut results = pane.search(pattern, range, limit).await?;
+                let mut results = pane.search(pattern, (*range).clone(), limit).await?;
+                if viewport_only {
+                    retain_visible_matches(&mut results, (*range).clone(), dims.cols);
+                }
                 results.sort();
 
                 let pane_id = pane.pane_id();
@@ -951,11 +1000,19 @@ impl QuickSelectRenderable {
                             overlay.pane.downcast_ref::<QuickSelectOverlay>()
                         {
                             let mut r = search_overlay.renderer.lock();
+                            // A later search or a new overlay may cover even the same rows.
+                            if !Arc::ptr_eq(&r.search_range, &range) {
+                                return;
+                            }
                             r.results = results.take().unwrap();
                             r.recompute_results();
                             let num_results = r.results.len();
 
-                            if !r.results.is_empty() {
+                            if viewport_only {
+                                // Refreshing matches must never scroll the pane.
+                                r.result_pos = num_results.checked_sub(1);
+                                r.window.invalidate();
+                            } else if !r.results.is_empty() {
                                 match &r.viewport {
                                     Some(y) if is_initial_run => {
                                         r.result_pos = r
@@ -1050,4 +1107,55 @@ impl QuickSelectRenderable {
         let result = self.results[n].clone();
         self.set_viewport(Some(result.start_y));
     }
+}
+
+#[test]
+fn quick_select_scope() {
+    let mut dims = RenderableDimensions {
+        physical_top: 100,
+        viewport_rows: 3,
+        ..Default::default()
+    };
+    let mut args = QuickSelectArguments::default();
+    // Existing bindings keep at least a page of context on each side.
+    assert_eq!(search_range(&args, None, dims), -900..1103);
+    args.scope_lines = Some(0);
+    assert_eq!(search_range(&args, Some(50), dims), 47..56);
+    args.scope_lines = Some(10);
+    assert_eq!(search_range(&args, Some(50), dims), 40..63);
+
+    // Viewport-only overrides the explicit scope and follows scroll and resize.
+    args.viewport_only = true;
+    assert_eq!(search_range(&args, None, dims), 100..103);
+    assert_eq!(search_range(&args, Some(50), dims), 50..53);
+    dims.viewport_rows = 5;
+    assert_eq!(search_range(&args, Some(50), dims), 50..55);
+
+    // A taller pane or expired scrollback can move the bounds past the saved row.
+    dims.physical_top = 95;
+    dims.scrollback_top = 10;
+    assert_eq!(search_range(&args, Some(99), dims), 95..100);
+    assert_eq!(search_range(&args, Some(9), dims), 10..15);
+}
+
+#[test]
+fn quick_select_wrapped_matches() {
+    let found = |start_y, end_y, end_x| SearchResult {
+        start_y,
+        start_x: 0,
+        end_y,
+        end_x,
+        match_id: 0,
+    };
+    // Include both boundary rows, but no text from adjacent rows.
+    let mut results = vec![
+        found(49, 49, 1),
+        found(49, 50, 1),
+        found(50, 52, 1),
+        found(52, 53, 0),
+        found(52, 53, 1),
+        found(53, 53, 1),
+    ];
+    retain_visible_matches(&mut results, 50..53, 80);
+    assert_eq!(results, vec![found(50, 52, 1), found(52, 52, 80)]);
 }

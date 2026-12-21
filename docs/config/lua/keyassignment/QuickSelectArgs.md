@@ -34,6 +34,7 @@ The `QuickSelectArgs` struct allows for the following fields:
 * `skip_action_on_paste` - overrides whether `action` is performed after an item is selected using a capital value (when paste occurs). {{since('nightly', inline=True)}}
 * `label` - if present, replaces the string `"copy"` that is shown at the bottom of the overlay; you can use this to indicate which action will happen if you are using `action`.
 * `scope_lines` - Specify the number of lines to search above and below the current viewport. The default is 1000 lines. The scope will be increased to the current viewport height if it is smaller than the viewport. {{since('20220807-113146-c2fee766', inline=True)}}. In earlier releases, the entire scrollback was always searched).
+* `viewport_only` - Set to `true` to select only matches that fit entirely within the current viewport. The viewport includes the last row covered by the Quick Select prompt. Scrolling or resizing updates the matches. This ignores `scope_lines` and defaults to `false`. {{since('nightly', inline=True)}}
 
 Here's an example that shows how to trigger some lua code to operate on the
 quick-selected text, instead of copying it to the clipboard.  Here, we open
