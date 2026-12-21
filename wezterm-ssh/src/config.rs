@@ -127,6 +127,7 @@ struct MatchGroup {
     criteria: Vec<Criteria>,
     context: Context,
     options: ConfigMap,
+    children: Vec<MatchGroup>,
 }
 
 impl MatchGroup {
@@ -135,6 +136,65 @@ impl MatchGroup {
             criteria: vec![Criteria::Never],
             context: Context::FirstPass,
             options: ConfigMap::new(),
+            children: vec![],
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            criteria: vec![Criteria::All],
+            context: Context::FirstPass,
+            options: ConfigMap::new(),
+            children: vec![],
+        }
+    }
+
+    fn is_never(&self) -> bool {
+        self.criteria.contains(&Criteria::Never)
+    }
+
+    fn has_final(&self) -> bool {
+        self.context == Context::Final || self.children.iter().any(Self::has_final)
+    }
+
+    fn apply(
+        &self,
+        config: &Config,
+        hostname: &str,
+        original_host: &str,
+        local_user: &str,
+        pass: MatchPass,
+        target: &mut ConfigMap,
+    ) -> bool {
+        if self.is_match(config, hostname, original_host, local_user, pass, target) {
+            for (k, v) in &self.options {
+                target.entry(k.to_string()).or_insert_with(|| v.to_string());
+            }
+            let mut want_final_pass = self.context == Context::Final;
+            for child in &self.children {
+                if child.apply(config, hostname, original_host, local_user, pass, target) {
+                    want_final_pass = true;
+                }
+            }
+            want_final_pass
+        } else {
+            self.has_final()
+        }
+    }
+
+    fn collect_hosts(&self, hosts: &mut Vec<String>) {
+        for c in &self.criteria {
+            if let Criteria::Host(patterns) | Criteria::MatchHost(patterns) = c {
+                for pattern in patterns {
+                    if pattern.is_literal && !pattern.negated && !hosts.contains(&pattern.original)
+                    {
+                        hosts.push(pattern.original.clone());
+                    }
+                }
+            }
+        }
+        for child in &self.children {
+            child.collect_hosts(hosts);
         }
     }
 
@@ -321,6 +381,85 @@ fn split_match_tokens(s: &str) -> Result<Vec<String>, &'static str> {
     Ok(tokens)
 }
 
+/// Tracks whether the parser is inside a stanza of the current file and
+/// whether an included stanza ended the active block's contiguous options.
+#[derive(Default)]
+struct ParseScope {
+    in_own_group: bool,
+    detached: bool,
+}
+
+impl ParseScope {
+    fn push_group(&mut self, group: MatchGroup, groups: &mut Vec<MatchGroup>) {
+        groups.push(group);
+        self.in_own_group = true;
+        self.detached = false;
+    }
+
+    fn container<'a>(
+        &self,
+        options: &'a mut ConfigMap,
+        groups: &'a mut Vec<MatchGroup>,
+    ) -> (&'a mut ConfigMap, &'a mut Vec<MatchGroup>, bool) {
+        if let Some(idx) = groups.len().checked_sub(1).filter(|_| self.in_own_group) {
+            let parent = &mut groups[idx];
+            let is_never = parent.is_never();
+            (&mut parent.options, &mut parent.children, is_never)
+        } else {
+            (options, groups, false)
+        }
+    }
+
+    fn active_in<'a>(
+        detached: &mut bool,
+        base_options: &'a mut ConfigMap,
+        target_groups: &'a mut Vec<MatchGroup>,
+    ) -> &'a mut ConfigMap {
+        if *detached {
+            target_groups.push(MatchGroup::all());
+            *detached = false;
+        }
+        target_groups
+            .last_mut()
+            .map_or(base_options, |group| &mut group.options)
+    }
+
+    fn active_options<'a>(
+        &mut self,
+        options: &'a mut ConfigMap,
+        groups: &'a mut Vec<MatchGroup>,
+    ) -> &'a mut ConfigMap {
+        let (base_options, target_groups, _) = self.container(options, groups);
+        Self::active_in(&mut self.detached, base_options, target_groups)
+    }
+
+    fn merge_included(
+        &mut self,
+        sub_options: ConfigMap,
+        sub_groups: Vec<MatchGroup>,
+        options: &mut ConfigMap,
+        groups: &mut Vec<MatchGroup>,
+    ) {
+        let (base_options, target_groups, is_never) = self.container(options, groups);
+        if is_never {
+            return;
+        }
+        if !sub_options.is_empty() {
+            let target = Self::active_in(&mut self.detached, base_options, target_groups);
+            for (k, v) in sub_options {
+                ParsedConfigFile::add_option(target, k, &v);
+            }
+        }
+        for sub_group in sub_groups {
+            if sub_group.is_never() {
+                continue;
+            }
+            target_groups.push(sub_group);
+            self.detached = true;
+        }
+    }
+}
+
 /// Holds the ordered set of parsed options.
 /// The config file semantics are that the first matching value
 /// for a given option takes precedence
@@ -336,15 +475,13 @@ struct ParsedConfigFile {
 
 impl ParsedConfigFile {
     fn parse(s: &str, cwd: Option<&Path>, source_file: Option<&Path>) -> Self {
-        let mut options = ConfigMap::new();
-        let mut groups = vec![];
         let mut loaded_files = vec![];
 
         if let Some(source) = source_file {
             loaded_files.push(source.to_path_buf());
         }
 
-        Self::parse_impl(s, cwd, &mut options, &mut groups, &mut loaded_files);
+        let (options, groups) = Self::parse_impl(s, cwd, &mut loaded_files);
 
         Self {
             options,
@@ -353,9 +490,25 @@ impl ParsedConfigFile {
         }
     }
 
+    fn add_option(options: &mut ConfigMap, k: String, v: &str) {
+        // first option wins in ssh_config, except for identityfile
+        // which explicitly allows multiple entries to combine together
+        let is_identity_file = k == "identityfile";
+        options
+            .entry(k)
+            .and_modify(|e| {
+                if is_identity_file {
+                    e.push(' ');
+                    e.push_str(v);
+                }
+            })
+            .or_insert_with(|| v.to_string());
+    }
+
     fn do_include(
         pattern: &str,
         cwd: Option<&Path>,
+        scope: &mut ParseScope,
         options: &mut ConfigMap,
         groups: &mut Vec<MatchGroup>,
         loaded_files: &mut Vec<PathBuf>,
@@ -377,13 +530,9 @@ impl ParsedConfigFile {
                             match std::fs::read_to_string(&path) {
                                 Ok(data) => {
                                     loaded_files.push(path.clone());
-                                    Self::parse_impl(
-                                        &data,
-                                        Some(&cwd),
-                                        options,
-                                        groups,
-                                        loaded_files,
-                                    );
+                                    let (sub_options, sub_groups) =
+                                        Self::parse_impl(&data, Some(&cwd), loaded_files);
+                                    scope.merge_included(sub_options, sub_groups, options, groups);
                                 }
                                 Err(err) => {
                                     log::error!(
@@ -413,10 +562,12 @@ impl ParsedConfigFile {
     fn parse_impl(
         s: &str,
         cwd: Option<&Path>,
-        options: &mut ConfigMap,
-        groups: &mut Vec<MatchGroup>,
         loaded_files: &mut Vec<PathBuf>,
-    ) {
+    ) -> (ConfigMap, Vec<MatchGroup>) {
+        let mut options = ConfigMap::new();
+        let mut groups = vec![];
+        let mut scope = ParseScope::default();
+
         for line in s.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -460,17 +611,21 @@ impl ParsedConfigFile {
                 }
 
                 if k == "include" {
-                    Self::do_include(v, cwd, options, groups, loaded_files);
+                    Self::do_include(v, cwd, &mut scope, &mut options, &mut groups, loaded_files);
                     continue;
                 }
 
                 if k == "host" {
                     let patterns = parse_whitespace_pattern_list(v);
-                    groups.push(MatchGroup {
-                        criteria: vec![Criteria::Host(patterns)],
-                        options: ConfigMap::new(),
-                        context: Context::FirstPass,
-                    });
+                    scope.push_group(
+                        MatchGroup {
+                            criteria: vec![Criteria::Host(patterns)],
+                            options: ConfigMap::new(),
+                            context: Context::FirstPass,
+                            children: vec![],
+                        },
+                        &mut groups,
+                    );
                     continue;
                 }
 
@@ -479,14 +634,14 @@ impl ParsedConfigFile {
                         Ok(tokens) => tokens,
                         Err(err) => {
                             log::warn!("Invalid Match line `{}`: {}", line, err);
-                            groups.push(MatchGroup::never());
+                            scope.push_group(MatchGroup::never(), &mut groups);
                             continue;
                         }
                     };
 
                     if tokens.is_empty() {
                         log::warn!("Invalid Match line `{}`: missing criteria", line);
-                        groups.push(MatchGroup::never());
+                        scope.push_group(MatchGroup::never(), &mut groups);
                         continue;
                     }
 
@@ -560,39 +715,26 @@ impl ParsedConfigFile {
                         }
                     }
 
-                    groups.push(MatchGroup {
-                        criteria,
-                        options: ConfigMap::new(),
-                        context,
-                    });
+                    scope.push_group(
+                        MatchGroup {
+                            criteria,
+                            options: ConfigMap::new(),
+                            context,
+                            children: vec![],
+                        },
+                        &mut groups,
+                    );
                     continue;
                 }
 
-                fn add_option(options: &mut ConfigMap, k: String, v: &str) {
-                    // first option wins in ssh_config, except for identityfile
-                    // which explicitly allows multiple entries to combine together
-                    let is_identity_file = k == "identityfile";
-                    options
-                        .entry(k)
-                        .and_modify(|e| {
-                            if is_identity_file {
-                                e.push(' ');
-                                e.push_str(v);
-                            }
-                        })
-                        .or_insert_with(|| v.to_string());
-                }
-
-                if let Some(group) = groups.last_mut() {
-                    add_option(&mut group.options, k, v);
-                } else {
-                    add_option(options, k, v);
-                }
+                Self::add_option(scope.active_options(&mut options, &mut groups), k, v);
             } else if line.eq_ignore_ascii_case("match") {
                 log::warn!("Invalid Match line `{}`: missing criteria", line);
-                groups.push(MatchGroup::never());
+                scope.push_group(MatchGroup::never(), &mut groups);
             }
         }
+
+        (options, groups)
     }
 
     /// Apply configuration values that match the specified hostname to target,
@@ -613,13 +755,8 @@ impl ParsedConfigFile {
             target.entry(k.to_string()).or_insert_with(|| v.to_string());
         }
         for group in &self.groups {
-            if group.context == Context::Final {
+            if group.apply(config, hostname, original_host, local_user, pass, target) {
                 want_final_pass = true;
-            }
-            if group.is_match(config, hostname, original_host, local_user, pass, target) {
-                for (k, v) in &group.options {
-                    target.entry(k.to_string()).or_insert_with(|| v.to_string());
-                }
             }
         }
 
@@ -1112,17 +1249,7 @@ impl Config {
 
         for config in &self.config_files {
             for group in &config.groups {
-                for c in &group.criteria {
-                    if let Criteria::Host(patterns) | Criteria::MatchHost(patterns) = c {
-                        for pattern in patterns {
-                            if pattern.is_literal && !pattern.negated {
-                                if !hosts.contains(&pattern.original) {
-                                    hosts.push(pattern.original.clone());
-                                }
-                            }
-                        }
-                    }
-                }
+                group.collect_hosts(&mut hosts);
             }
         }
 
@@ -1135,14 +1262,37 @@ mod test {
     use super::*;
     use k9::snapshot;
 
-    fn test_config(s: &str) -> Config {
+    fn empty_test_config() -> Config {
         let mut fake_env = ConfigMap::new();
         fake_env.insert("HOME".to_string(), "/home/me".to_string());
         fake_env.insert("USER".to_string(), "me".to_string());
         let mut config = Config::new();
         config.assign_environment(fake_env);
+        config
+    }
+
+    fn test_config(s: &str) -> Config {
+        let mut config = empty_test_config();
         config.add_config_string(s);
         config
+    }
+
+    fn test_config_files(files: &[(&str, &str)]) -> (assert_fs::TempDir, Config) {
+        let tmp = assert_fs::TempDir::new().unwrap();
+        for (rel, content) in files {
+            let path = tmp.path().join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&path, content).unwrap();
+        }
+        let mut config = empty_test_config();
+        config.add_config_file(tmp.path().join("main.conf"));
+        (tmp, config)
+    }
+
+    fn opt<'a>(opts: &'a ConfigMap, key: &str) -> Option<&'a str> {
+        opts.get(key).map(String::as_str)
     }
 
     #[test]
@@ -1241,6 +1391,7 @@ Config {
                     options: {
                         "proxycommand": "/usr/bin/ssh-proxy-helper -oX=Y host 22",
                     },
+                    children: [],
                 },
             ],
             loaded_files: [],
@@ -1332,6 +1483,7 @@ Config {
                         "identityfile": "%d/.ssh/id_pub.dsa",
                         "user": "foo",
                     },
+                    children: [],
                 },
             ],
             loaded_files: [],
@@ -1589,6 +1741,7 @@ Config {
                         "fowardagent": "yes",
                         "identityfile": "%d/.ssh/id_pub.dsa",
                     },
+                    children: [],
                 },
                 MatchGroup {
                     criteria: [
@@ -1624,6 +1777,7 @@ Config {
                         "forwardagent": "no",
                         "identityagent": "${HOME}/.ssh/agent",
                     },
+                    children: [],
                 },
                 MatchGroup {
                     criteria: [
@@ -1659,6 +1813,7 @@ Config {
                         "forwardagent": "no",
                         "identityagent": "${HOME}/.ssh/agent-me",
                     },
+                    children: [],
                 },
                 MatchGroup {
                     criteria: [
@@ -1677,6 +1832,7 @@ Config {
                     options: {
                         "something": "else",
                     },
+                    children: [],
                 },
             ],
             loaded_files: [],
@@ -1852,6 +2008,7 @@ Config {
                         "fowardagent": "yes",
                         "identityfile": "%d/.ssh/id_pub.dsa",
                     },
+                    children: [],
                 },
                 MatchGroup {
                     criteria: [
@@ -1877,6 +2034,7 @@ Config {
                         "forwardagent": "no",
                         "identityagent": "${HOME}/.ssh/agent",
                     },
+                    children: [],
                 },
                 MatchGroup {
                     criteria: [
@@ -1895,6 +2053,7 @@ Config {
                     options: {
                         "something": "else",
                     },
+                    children: [],
                 },
             ],
             loaded_files: [],
@@ -2638,5 +2797,425 @@ Config {
             opts.get("globalknownhostsfile").map(String::as_str),
             Some("/etc/ssh/%h_${HOME}_known_hosts")
         );
+    }
+
+    #[test]
+    fn test_include_restores_top_level_scope() {
+        // Verify top-level options after Include apply without overriding earlier options.
+        let (_t, c) = test_config_files(&[
+            ("main.conf", "User before-inc\nInclude sub.conf\nUser after-inc\nPort 2202\nCanonicalizeHostname always\nMatch canonical all\nForwardAgent yes\n"),
+            ("sub.conf", "Host foo\nUser from-sub\nPort 2201\n"),
+        ]);
+        let foo = c.for_host("foo");
+        assert_eq!(opt(&foo, "user"), Some("before-inc"));
+        assert_eq!(opt(&foo, "port"), Some("2201"));
+        assert_eq!(opt(&foo, "canonicalizehostname"), Some("always"));
+        assert_eq!(opt(&foo, "forwardagent"), Some("yes"));
+        let bar = c.for_host("bar");
+        assert_eq!(opt(&bar, "user"), Some("before-inc"));
+        assert_eq!(opt(&bar, "port"), Some("2202"));
+        assert_eq!(opt(&bar, "canonicalizehostname"), Some("always"));
+        assert_eq!(opt(&bar, "forwardagent"), Some("yes"));
+
+        // Empty or missing trailing includes leave detached=true without pushing a Criteria::All group.
+        let (_t2, c2) = test_config_files(&[
+            (
+                "main.conf",
+                "Include sub.conf\nInclude empty.conf\nInclude missing/*.conf\n",
+            ),
+            ("sub.conf", "Host only-a\n"),
+            ("empty.conf", "# comment only\n"),
+        ]);
+        assert_eq!(c2.config_files[0].groups.len(), 1);
+
+        let (_t3, c3) = test_config_files(&[
+            ("main.conf", "Include sub.conf\nPort 2205\n"),
+            ("sub.conf", "Host only-a\n"),
+        ]);
+        assert_eq!(opt(&c3.for_host("other"), "port"), Some("2205"));
+
+        let (_t4, c4) = test_config_files(&[
+            ("main.conf", "Include sub.conf\nHost next\nPort 2206\n"),
+            ("sub.conf", "Host only-a\n"),
+        ]);
+        assert_eq!(c4.config_files[0].groups.len(), 2);
+        assert_eq!(opt(&c4.for_host("next"), "port"), Some("2206"));
+
+        // Dropping an included Match bogus preserves detached=true from the preceding Host group.
+        let (_t5, c5) = test_config_files(&[
+            ("main.conf", "Include sub.conf\nPort 2208\n"),
+            (
+                "sub.conf",
+                "Host only-a\nPort 2201\nMatch bogus\nPort 2207\n",
+            ),
+        ]);
+        assert_eq!(opt(&c5.for_host("only-a"), "port"), Some("2201"));
+        assert_eq!(opt(&c5.for_host("other"), "port"), Some("2208"));
+        assert_eq!(c5.config_files[0].groups.len(), 2);
+    }
+
+    #[test]
+    fn test_include_restores_scope_across_siblings() {
+        // Verify sibling files in a glob and consecutive Include lines restore top-level scope.
+        let (_t, c) = test_config_files(&[
+            (
+                "main.conf",
+                "Include conf.d/*.conf\nPort 2230\nForwardAgent yes\n",
+            ),
+            ("conf.d/10-a.conf", "Host only-a\nPort 2210\n"),
+            ("conf.d/15-empty.conf", "# comment only\n"),
+            ("conf.d/20-b.conf", "Port 2220\n"),
+        ]);
+        assert_eq!(c.config_files[0].groups.len(), 2);
+        let only_a = c.for_host("only-a");
+        assert_eq!(opt(&only_a, "port"), Some("2210"));
+        assert_eq!(opt(&only_a, "forwardagent"), Some("yes"));
+        let other = c.for_host("other");
+        assert_eq!(opt(&other, "port"), Some("2220"));
+        assert_eq!(opt(&other, "forwardagent"), Some("yes"));
+
+        // Consecutive includes push c.conf at top level rather than nesting it inside b.conf's All group.
+        let (_t2, c2) = test_config_files(&[
+            (
+                "main.conf",
+                "Include a.conf\nInclude b.conf\nInclude c.conf\nPort 2230\n",
+            ),
+            ("a.conf", "Host foo\nPort 2210\n"),
+            ("b.conf", "Port 2220\n"),
+            ("c.conf", "Host bar\nPort 2225\nCompression yes\n"),
+        ]);
+        assert_eq!(c2.config_files[0].groups.len(), 4);
+        assert_eq!(opt(&c2.for_host("foo"), "port"), Some("2210"));
+        let bar = c2.for_host("bar");
+        assert_eq!(opt(&bar, "port"), Some("2220"));
+        assert_eq!(opt(&bar, "compression"), Some("yes"));
+        let other2 = c2.for_host("other");
+        assert_eq!(opt(&other2, "port"), Some("2220"));
+        assert_eq!(opt(&other2, "compression"), None);
+    }
+
+    #[test]
+    fn test_include_inside_host_block_and_nested() {
+        // Verify Include inside a Host block gates included stanzas and preserves root-relative cwd.
+        let (_t, c) = test_config_files(&[
+            (
+                "main.conf",
+                "Host a.example.com b.other\nInclude sub.conf\nPort 2202\nForwardAgent yes\n",
+            ),
+            (
+                "sub.conf",
+                "User from-sub-top\nHost *.example.com\nPort 2201\nHost *\nCompression yes\n",
+            ),
+        ]);
+        let a = c.for_host("a.example.com");
+        assert_eq!(opt(&a, "user"), Some("from-sub-top"));
+        assert_eq!(opt(&a, "port"), Some("2201"));
+        assert_eq!(opt(&a, "compression"), Some("yes"));
+        assert_eq!(opt(&a, "forwardagent"), Some("yes"));
+        let b = c.for_host("b.other");
+        assert_eq!(opt(&b, "user"), Some("from-sub-top"));
+        assert_eq!(opt(&b, "port"), Some("2202"));
+        assert_eq!(opt(&b, "compression"), Some("yes"));
+        assert_eq!(opt(&b, "forwardagent"), Some("yes"));
+        let ce = c.for_host("c.example.com");
+        assert_eq!(opt(&ce, "user"), Some("me"));
+        assert_eq!(opt(&ce, "port"), Some("22"));
+        assert_eq!(opt(&ce, "compression"), None);
+        assert_eq!(opt(&ce, "forwardagent"), None);
+
+        let (t2, c2) = test_config_files(&[
+            (
+                "main.conf",
+                "Host outer-*\nInclude sub/b.conf\nPort 2203\nForwardAgent yes\n",
+            ),
+            ("sub/b.conf", "Include sub/c.conf\nPort 2202\n"),
+            ("sub/c.conf", "Host outer-inner\nPort 2201\n"),
+        ]);
+        let inner = c2.for_host("outer-inner");
+        assert_eq!(opt(&inner, "port"), Some("2201"));
+        assert_eq!(opt(&inner, "forwardagent"), Some("yes"));
+        let outer_other = c2.for_host("outer-other");
+        assert_eq!(opt(&outer_other, "port"), Some("2202"));
+        assert_eq!(opt(&outer_other, "forwardagent"), Some("yes"));
+        let unrelated = c2.for_host("unrelated");
+        assert_eq!(opt(&unrelated, "port"), Some("22"));
+        assert_eq!(opt(&unrelated, "forwardagent"), None);
+        assert_eq!(c2.enumerate_hosts(), vec!["outer-inner"]);
+        assert_eq!(
+            c2.config_files[0].loaded_files,
+            vec![
+                t2.path().join("main.conf"),
+                t2.path().join("sub/b.conf"),
+                t2.path().join("sub/c.conf")
+            ]
+        );
+    }
+
+    #[test]
+    fn test_include_match_evaluated_once_after_mutation() {
+        // Verify an outer Match block evaluates once and keeps applying after HostName/User mutations.
+        let (_t1, c1) = test_config_files(&[
+            (
+                "main.conf",
+                "Match host foo\nHostName bar.example.com\nInclude sub.conf\nForwardAgent yes\n",
+            ),
+            ("sub.conf", "Host *\nPort 2298\n"),
+        ]);
+        let f1 = c1.for_host("foo");
+        assert_eq!(opt(&f1, "hostname"), Some("bar.example.com"));
+        assert_eq!(opt(&f1, "port"), Some("2298"));
+        assert_eq!(opt(&f1, "forwardagent"), Some("yes"));
+
+        let (_t2, c2) = test_config_files(&[
+            (
+                "main.conf",
+                "Match host foo\nInclude sub.conf\nForwardAgent yes\n",
+            ),
+            ("sub.conf", "Host *\nHostName bar.example.com\n"),
+        ]);
+        let f2 = c2.for_host("foo");
+        assert_eq!(opt(&f2, "hostname"), Some("bar.example.com"));
+        assert_eq!(opt(&f2, "forwardagent"), Some("yes"));
+
+        let (_t3, c3) = test_config_files(&[
+            (
+                "main.conf",
+                "Match user me\nUser alice\nInclude sub.conf\nForwardAgent yes\n",
+            ),
+            ("sub.conf", "Host *\nPort 2299\n"),
+        ]);
+        let f3 = c3.for_host("foo");
+        assert_eq!(opt(&f3, "user"), Some("alice"));
+        assert_eq!(opt(&f3, "port"), Some("2299"));
+        assert_eq!(opt(&f3, "forwardagent"), Some("yes"));
+    }
+
+    #[test]
+    fn test_include_context_and_never_propagation() {
+        // Verify two-pass context propagation, recursive host collection, and Match bogus suppression.
+        let (_t1, c1) = test_config_files(&[
+            (
+                "main.conf",
+                "Host other\nInclude sub.conf\nMatch canonical all\nPort 2241\n",
+            ),
+            ("sub.conf", "Match final all\nPort 2240\n"),
+        ]);
+        assert_eq!(opt(&c1.for_host("example.com"), "port"), Some("2241"));
+        assert_eq!(opt(&c1.for_host("other"), "port"), Some("2240"));
+
+        // Verify depth-2 nested has_final triggers pass 2 and collect_hosts recurses across levels.
+        let (_t1b, c1b) = test_config_files(&[
+            (
+                "main.conf",
+                "Host a\nInclude b.conf\nMatch canonical all\nPort 2241\n",
+            ),
+            ("b.conf", "Host b\nInclude c.conf\n"),
+            (
+                "c.conf",
+                "Match final all\nPort 2240\nHost deep\nPort 2242\n",
+            ),
+        ]);
+        assert_eq!(opt(&c1b.for_host("example.com"), "port"), Some("2241"));
+        assert_eq!(c1b.enumerate_hosts(), vec!["a", "b", "deep"]);
+
+        let (_t2a, c2a) = test_config_files(&[
+            (
+                "main.conf",
+                "Match canonical all\nInclude sub.conf\nPort 2251\n",
+            ),
+            ("sub.conf", "Host other\nPort 2250\n"),
+        ]);
+        assert_eq!(opt(&c2a.for_host("other"), "port"), Some("22"));
+        assert_eq!(opt(&c2a.for_host("example.com"), "port"), Some("22"));
+
+        let (_t2b, c2b) = test_config_files(&[
+            (
+                "main.conf",
+                "CanonicalizeHostname yes\nMatch canonical all\nInclude sub.conf\nPort 2251\n",
+            ),
+            ("sub.conf", "Host other\nPort 2250\n"),
+        ]);
+        assert_eq!(opt(&c2b.for_host("other"), "port"), Some("2250"));
+        assert_eq!(opt(&c2b.for_host("example.com"), "port"), Some("2251"));
+
+        let (_t3a, c3a) = test_config_files(&[
+            ("main.conf", "Host *\nInclude sub.conf\n"),
+            ("sub.conf", "Match canonical all\nPort 2252\n"),
+        ]);
+        assert_eq!(opt(&c3a.for_host("example.com"), "port"), Some("22"));
+
+        let (_t3b, c3b) = test_config_files(&[
+            (
+                "main.conf",
+                "CanonicalizeHostname yes\nHost *\nInclude sub.conf\n",
+            ),
+            ("sub.conf", "Match canonical all\nPort 2252\n"),
+        ]);
+        assert_eq!(opt(&c3b.for_host("example.com"), "port"), Some("2252"));
+
+        let (_t4a, c4a) = test_config_files(&[
+            ("main.conf", "Match final all\nInclude sub.conf\n"),
+            ("sub.conf", "Host *\nPort 2255\n"),
+        ]);
+        assert_eq!(opt(&c4a.for_host("example.com"), "port"), Some("2255"));
+
+        // Included Host * inside Match final waits for pass 2 so a later pass-1 Host * wins.
+        let (_t4b, c4b) = test_config_files(&[
+            (
+                "main.conf",
+                "Match final all\nInclude sub.conf\nHost *\nPort 2256\n",
+            ),
+            ("sub.conf", "Host *\nPort 2255\n"),
+        ]);
+        assert_eq!(opt(&c4b.for_host("example.com"), "port"), Some("2256"));
+
+        let (_t5, c5) = test_config_files(&[
+            ("main.conf", "Match canonical all\nInclude sub.conf\n"),
+            ("sub.conf", "Match final all\nPort 2260\n"),
+        ]);
+        assert_eq!(opt(&c5.for_host("example.com"), "port"), Some("2260"));
+
+        // Evaluation does not short-circuit sibling children after a Match final child on pass 1.
+        let (_t6, c6) = test_config_files(&[
+            ("main.conf", "Host *\nInclude sub.conf\n"),
+            (
+                "sub.conf",
+                "Match final all\nPort 2261\nHost *\nPort 2262\n",
+            ),
+        ]);
+        assert_eq!(opt(&c6.for_host("example.com"), "port"), Some("2262"));
+
+        // Enclosing Match bogus suppresses included options, second pass, and enumerate_hosts, while recording loaded_files.
+        let (t7, c7) = test_config_files(&[
+            (
+                "main.conf",
+                "Match bogus\nInclude sub.conf\nPort 2272\nMatch canonical all\nPort 2273\n",
+            ),
+            (
+                "sub.conf",
+                "User bad\nHost *\nPort 2270\nMatch final all\nPort 2271\nHost hidden\nPort 2274\n",
+            ),
+        ]);
+        let ex7 = c7.for_host("example.com");
+        assert_eq!(opt(&ex7, "user"), Some("me"));
+        assert_eq!(opt(&ex7, "port"), Some("22"));
+        assert_eq!(c7.enumerate_hosts(), Vec::<String>::new());
+        assert_eq!(
+            c7.config_files[0].loaded_files,
+            vec![t7.path().join("main.conf"), t7.path().join("sub.conf")]
+        );
+    }
+
+    #[test]
+    fn test_include_combines_identity_file_without_splitting_on_never() {
+        // Verify IdentityFile combines across includes and dropped Match bogus groups do not split surrounding blocks.
+        let (_t1, c1) = test_config_files(&[
+            (
+                "main.conf",
+                "IdentityFile /keys/a\nInclude sub.conf\nIdentityFile /keys/d\nPort 2283\n",
+            ),
+            (
+                "sub.conf",
+                "IdentityFile /keys/b\nIdentityFile /keys/c\nMatch bogus\nPort 2282\n",
+            ),
+        ]);
+        let ex1 = c1.for_host("example.com");
+        assert_eq!(
+            opt(&ex1, "identityfile"),
+            Some("/keys/a /keys/b /keys/c /keys/d")
+        );
+        assert_eq!(opt(&ex1, "port"), Some("2283"));
+        assert!(c1.config_files[0].groups.is_empty());
+
+        let (_t2, c2) = test_config_files(&[
+            (
+                "main.conf",
+                "Host outer\nIdentityFile /keys/a\nInclude sub.conf\nIdentityFile /keys/c\n",
+            ),
+            ("sub.conf", "IdentityFile /keys/b\n"),
+        ]);
+        assert_eq!(
+            opt(&c2.for_host("outer"), "identityfile"),
+            Some("/keys/a /keys/b /keys/c")
+        );
+        assert_eq!(
+            opt(&c2.for_host("other"), "identityfile"),
+            Some("/home/me/.ssh/id_dsa /home/me/.ssh/id_ecdsa /home/me/.ssh/id_ed25519 /home/me/.ssh/id_rsa")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_include_exec_short_circuit_and_single_eval() {
+        // Verify Match exec is skipped inside inactive outer blocks and evaluated once per pass when active.
+        let markers = assert_fs::TempDir::new().unwrap();
+        let marker = |name: &str| {
+            let p = markers.path().join(name);
+            let esc = p.display().to_string().replace('%', "%%");
+            (p, esc)
+        };
+
+        // Case A: inactive outer Host skips inner Match exec; active outer Host runs it.
+        let (m1, e1) = marker("m1");
+        let (_ta, ca) = test_config_files(&[
+            ("main.conf", "Host other\nInclude sub.conf\n"),
+            (
+                "sub.conf",
+                &format!("Match exec \"touch '{e1}'\"\nPort 2280\n"),
+            ),
+        ]);
+        assert_eq!(opt(&ca.for_host("example.com"), "port"), Some("22"));
+        assert!(!m1.exists());
+        assert_eq!(opt(&ca.for_host("other"), "port"), Some("2280"));
+        assert!(m1.exists());
+
+        // Case B: outer Match bogus skips inner Match exec.
+        let (m2, e2) = marker("m2");
+        let (_tb, cb) = test_config_files(&[
+            ("main.conf", "Match bogus\nInclude sub.conf\n"),
+            (
+                "sub.conf",
+                &format!("Match exec \"touch '{e2}'\"\nPort 2281\n"),
+            ),
+        ]);
+        assert_eq!(opt(&cb.for_host("example.com"), "port"), Some("22"));
+        assert!(!m2.exists());
+
+        // Case C: active outer Match exec runs once across multiple included stanzas, Match bogus, and trailing options.
+        let (m3, e3) = marker("m3");
+        let (_tc, cc) = test_config_files(&[
+            (
+                "main.conf",
+                &format!("Match exec \"printf x >> '{e3}'\"\nInclude sub.conf\nForwardAgent yes\n"),
+            ),
+            (
+                "sub.conf",
+                "Host a\nPort 2282\nHost b\nPort 2283\nMatch bogus\nPort 2284\nHost *\nPort 2285\n",
+            ),
+        ]);
+        let ac = cc.for_host("a");
+        assert_eq!(opt(&ac, "port"), Some("2282"));
+        assert_eq!(opt(&ac, "forwardagent"), Some("yes"));
+        assert_eq!(std::fs::read_to_string(&m3).unwrap(), "x");
+
+        // Case D: failing outer Match exec runs once and skips all included children and trailing options.
+        let (m4, e4) = marker("m4");
+        let (_td, cd) = test_config_files(&[
+            ("main.conf", &format!("Match exec \"printf x >> '{e4}'; false\"\nInclude sub.conf\nForwardAgent yes\n")),
+            ("sub.conf", "Host a\nPort 2282\nHost *\nPort 2285\n"),
+        ]);
+        let ad = cd.for_host("a");
+        assert_eq!(opt(&ad, "port"), Some("22"));
+        assert_eq!(opt(&ad, "forwardagent"), None);
+        assert_eq!(std::fs::read_to_string(&m4).unwrap(), "x");
+
+        // Case E: outer Match exec runs once per pass when CanonicalizeHostname triggers pass 2.
+        let (m5, e5) = marker("m5");
+        let (_te, ce) = test_config_files(&[
+            ("main.conf", &format!("CanonicalizeHostname yes\nMatch exec \"printf x >> '{e5}'\"\nInclude sub.conf\nForwardAgent yes\n")),
+            ("sub.conf", "Host a\nPort 2282\nHost b\nPort 2283\n"),
+        ]);
+        let _ = ce.for_host("a");
+        assert_eq!(std::fs::read_to_string(&m5).unwrap(), "xx");
     }
 }
