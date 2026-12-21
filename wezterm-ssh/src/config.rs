@@ -74,6 +74,7 @@ impl Pattern {
 #[derive(Clone, Eq, PartialEq, Debug)]
 enum Criteria {
     Host(Vec<Pattern>),
+    MatchHost(Vec<Pattern>),
     Exec { command: String, negated: bool },
     OriginalHost(Vec<Pattern>),
     User(Vec<Pattern>),
@@ -86,6 +87,12 @@ enum Criteria {
 enum Context {
     FirstPass,
     Canonical,
+    Final,
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum MatchPass {
+    First,
     Final,
 }
 
@@ -135,14 +142,20 @@ impl MatchGroup {
         &self,
         config: &Config,
         hostname: &str,
+        original_host: &str,
         local_user: &str,
-        context: Context,
+        pass: MatchPass,
         target: &ConfigMap,
     ) -> bool {
-        if self.context != context {
+        if pass == MatchPass::First && self.context != Context::FirstPass {
             return false;
         }
         let user = target.get("user").map(String::as_str).unwrap_or(local_user);
+        let match_host = if pass == MatchPass::First {
+            config.resolve_match_hostname(original_host, target)
+        } else {
+            std::borrow::Cow::Borrowed(hostname)
+        };
         for c in &self.criteria {
             match c {
                 Criteria::Host(patterns) => {
@@ -150,16 +163,20 @@ impl MatchGroup {
                         return false;
                     }
                 }
+                Criteria::MatchHost(patterns) => {
+                    if !Pattern::match_group(&match_host, patterns) {
+                        return false;
+                    }
+                }
                 Criteria::Exec { command, negated } => {
-                    let match_host = config.resolve_match_hostname(hostname, target);
-                    if !is_valid_hostname(hostname)
+                    if !is_valid_hostname(original_host)
                         || !is_valid_hostname(&match_host)
                         || !is_valid_ruser(user)
                     {
                         log::warn!(
                             "Refusing to run Match Exec with unsafe hostname/user: \
-                             hostname=`{}`, match_host=`{}`, user=`{}`",
-                            hostname,
+                             original_host=`{}`, match_host=`{}`, user=`{}`",
+                            original_host,
                             match_host,
                             user
                         );
@@ -169,7 +186,7 @@ impl MatchGroup {
                     let cmd = config.expand_match_exec_tokens(
                         command,
                         &match_host,
-                        hostname,
+                        original_host,
                         local_user,
                         target,
                     );
@@ -224,7 +241,7 @@ impl MatchGroup {
                     }
                 }
                 Criteria::OriginalHost(patterns) => {
-                    if !Pattern::match_group(hostname, patterns) {
+                    if !Pattern::match_group(original_host, patterns) {
                         return false;
                     }
                 }
@@ -484,7 +501,9 @@ impl ParsedConfigFile {
                                 criteria.push(Criteria::All);
                             }
                             "canonical" => {
-                                context = Context::Canonical;
+                                if context != Context::Final {
+                                    context = Context::Canonical;
+                                }
                             }
                             "final" => {
                                 context = Context::Final;
@@ -523,7 +542,7 @@ impl ParsedConfigFile {
                                 };
                                 let patterns = parse_pattern_list(&arg);
                                 match cname.to_ascii_lowercase().as_str() {
-                                    "host" => criteria.push(Criteria::Host(patterns)),
+                                    "host" => criteria.push(Criteria::MatchHost(patterns)),
                                     "originalhost" => {
                                         criteria.push(Criteria::OriginalHost(patterns))
                                     }
@@ -583,27 +602,28 @@ impl ParsedConfigFile {
         &self,
         config: &Config,
         hostname: &str,
+        original_host: &str,
         local_user: &str,
-        context: Context,
+        pass: MatchPass,
         target: &mut ConfigMap,
     ) -> bool {
-        let mut needs_reparse = false;
+        let mut want_final_pass = false;
 
         for (k, v) in &self.options {
             target.entry(k.to_string()).or_insert_with(|| v.to_string());
         }
         for group in &self.groups {
-            if group.context != Context::FirstPass {
-                needs_reparse = true;
+            if group.context == Context::Final {
+                want_final_pass = true;
             }
-            if group.is_match(config, hostname, local_user, context, target) {
+            if group.is_match(config, hostname, original_host, local_user, pass, target) {
                 for (k, v) in &group.options {
                     target.entry(k.to_string()).or_insert_with(|| v.to_string());
                 }
             }
         }
 
-        needs_reparse
+        want_final_pass
     }
 }
 
@@ -716,30 +736,20 @@ impl Config {
     /// The returned map will expand environment and tokens for options
     /// where that is specified.
     /// Matching `Match exec` commands are executed during resolution.
-    /// Note that in some configurations, the config should be parsed once
-    /// to resolve the main configuration, and then based on some options
-    /// (such as CanonicalHostname), the tokens should be updated and
-    /// the config parsed a second time in order for value expansion
-    /// to have the same results as `ssh`.
+    /// Performs a second pass over the configuration when `Match final` is
+    /// present or `CanonicalizeHostname` is `yes`, `true`, or `always`,
+    /// without performing DNS-based hostname canonicalization.
     pub fn for_host<H: AsRef<str>>(&self, host: H) -> ConfigMap {
         let host = host.as_ref();
         let local_user = self.resolve_local_user();
-        let target_user = &local_user;
 
         let mut result = self.options.clone();
-        let mut needs_reparse = false;
+        let mut want_final_pass = false;
 
         for config in &self.config_files {
-            if config.apply_matches(self, host, &local_user, Context::FirstPass, &mut result) {
-                needs_reparse = true;
+            if config.apply_matches(self, host, host, &local_user, MatchPass::First, &mut result) {
+                want_final_pass = true;
             }
-        }
-
-        if needs_reparse {
-            log::debug!(
-                "ssh configuration uses options that require two-phase \
-                parsing, which isn't supported"
-            );
         }
 
         let mut token_map = self.tokens.clone();
@@ -752,9 +762,33 @@ impl Config {
                 }
             })
             .or_insert_with(|| host.to_string());
+
+        let canonicalize_enabled = result
+            .get("canonicalizehostname")
+            .map(|v| {
+                v.eq_ignore_ascii_case("yes")
+                    || v.eq_ignore_ascii_case("true")
+                    || v.eq_ignore_ascii_case("always")
+            })
+            .unwrap_or(false);
+
+        if want_final_pass || canonicalize_enabled {
+            let resolved_hostname = result["hostname"].clone();
+            for config in &self.config_files {
+                config.apply_matches(
+                    self,
+                    &resolved_hostname,
+                    host,
+                    &local_user,
+                    MatchPass::Final,
+                    &mut result,
+                );
+            }
+        }
+
         token_map.insert("%h".to_string(), result["hostname"].to_string());
         token_map.insert("%n".to_string(), host.to_string());
-        token_map.insert("%r".to_string(), target_user.to_string());
+        token_map.insert("%r".to_string(), local_user.clone());
         token_map.insert(
             "%p".to_string(),
             result
@@ -779,7 +813,7 @@ impl Config {
 
         result
             .entry("user".to_string())
-            .or_insert_with(|| target_user.clone());
+            .or_insert_with(|| local_user.clone());
 
         if !result.contains_key("userknownhostsfile") {
             if let Some(home) = self.resolve_home() {
@@ -1079,7 +1113,7 @@ impl Config {
         for config in &self.config_files {
             for group in &config.groups {
                 for c in &group.criteria {
-                    if let Criteria::Host(patterns) = c {
+                    if let Criteria::Host(patterns) | Criteria::MatchHost(patterns) = c {
                         for pattern in patterns {
                             if pattern.is_literal && !pattern.negated {
                                 if !hosts.contains(&pattern.original) {
@@ -1533,7 +1567,7 @@ Config {
             groups: [
                 MatchGroup {
                     criteria: [
-                        Host(
+                        MatchHost(
                             [
                                 Pattern {
                                     negated: false,
@@ -1558,7 +1592,7 @@ Config {
                 },
                 MatchGroup {
                     criteria: [
-                        Host(
+                        MatchHost(
                             [
                                 Pattern {
                                     negated: true,
@@ -1593,7 +1627,7 @@ Config {
                 },
                 MatchGroup {
                     criteria: [
-                        Host(
+                        MatchHost(
                             [
                                 Pattern {
                                     negated: true,
@@ -2330,5 +2364,248 @@ Config {
             let opts = config.for_host("somehost");
             assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
         }
+    }
+
+    #[test]
+    fn test_match_canonical_requires_reparse() {
+        // Verify Match canonical only runs when CanonicalizeHostname enables a second pass.
+        for (prefix, expected_port) in [
+            ("", "22"),
+            ("CanonicalizeHostname no", "22"),
+            ("CanonicalizeHostname false", "22"),
+            ("CanonicalizeHostname yes", "2222"),
+            ("CanonicalizeHostname true", "2222"),
+            ("CanonicalizeHostname always", "2222"),
+            ("CanonicalizeHostname Always", "2222"),
+        ] {
+            let config = test_config(&format!(
+                r#"
+                {prefix}
+                Match canonical all
+                    Port 2222
+                "#
+            ));
+            let opts = config.for_host("example.com");
+            assert_eq!(
+                opts.get("port").map(String::as_str),
+                Some(expected_port),
+                "prefix={prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_match_final_and_canonical_same_pass_order() {
+        // Verify Match final and Match canonical share one second pass in file order.
+        let config = test_config(
+            r#"
+        CanonicalizeHostname always
+        Match final all
+            Port 2222
+        Match canonical all
+            Port 3333
+            "#,
+        );
+        assert_eq!(
+            config
+                .for_host("example.com")
+                .get("port")
+                .map(String::as_str),
+            Some("2222")
+        );
+
+        let config = test_config(
+            r#"
+        CanonicalizeHostname always
+        Match canonical all
+            Port 3333
+        Match final all
+            Port 2222
+            "#,
+        );
+        assert_eq!(
+            config
+                .for_host("example.com")
+                .get("port")
+                .map(String::as_str),
+            Some("3333")
+        );
+
+        let config = test_config(
+            r#"
+        Match final host other.example.com
+            Port 2222
+        Match canonical all
+            Port 3333
+            "#,
+        );
+        assert_eq!(
+            config
+                .for_host("example.com")
+                .get("port")
+                .map(String::as_str),
+            Some("3333")
+        );
+
+        let config = test_config(
+            r#"
+        Match final canonical
+            Port 4444
+            "#,
+        );
+        assert_eq!(
+            config
+                .for_host("example.com")
+                .get("port")
+                .map(String::as_str),
+            Some("4444")
+        );
+    }
+
+    #[test]
+    fn test_match_second_pass_host_originalhost_and_user() {
+        // Verify second-pass Host/Match host/originalhost/user matching against resolved HostName.
+        let config = test_config(
+            r#"
+        Host alias
+            HostName real.example.com
+            User alice
+        Host real.example.com
+            Port 2222
+        Match final originalhost alias host real.example.com user alice
+            ForwardAgent yes
+        Match final originalhost real.example.com
+            Compression yes
+        Match final user me
+            ForwardX11 yes
+            "#,
+        );
+        let opts = config.for_host("alias");
+        assert_eq!(
+            opts.get("hostname").map(String::as_str),
+            Some("real.example.com")
+        );
+        assert_eq!(opts.get("user").map(String::as_str), Some("alice"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("2222"));
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+        assert_eq!(opts.get("compression"), None);
+        assert_eq!(opts.get("forwardx11"), None);
+
+        let config = test_config(
+            r#"
+        CanonicalizeHostname yes
+        Host alias
+            HostName %h.example.com
+        Host alias.example.com
+            Port 2222
+            "#,
+        );
+        let opts = config.for_host("alias");
+        assert_eq!(
+            opts.get("hostname").map(String::as_str),
+            Some("alias.example.com")
+        );
+        assert_eq!(opts.get("port").map(String::as_str), Some("2222"));
+    }
+
+    #[test]
+    fn test_match_host_uses_first_pass_hostname() {
+        // Verify Match host matches first-pass expanded HostName while Host blocks match original_host.
+        let raw = r#"
+        Host alias
+            HostName %h.example.com
+        Host alias.example.com
+            Port 2201
+        Match host alias.example.com
+            ForwardAgent yes
+        Host *
+            ForwardAgent no
+            Port 2202
+        "#;
+
+        let config = test_config(raw);
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("2202"));
+
+        let config = test_config(&format!("CanonicalizeHostname yes\n{raw}"));
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("2202"));
+    }
+
+    #[test]
+    fn test_match_final_does_not_override_hostname() {
+        // Verify HostName inside Match final does not replace the locked first-pass hostname.
+        let config = test_config(
+            r#"
+        Match final all
+            HostName from-final.example.com
+            Port 4444
+            "#,
+        );
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("hostname").map(String::as_str), Some("alias"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("4444"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_match_final_exec_tokens_and_skip() {
+        // Verify Match final exec tokens and confirm second-pass exec is skipped when not triggered.
+        let tmp = assert_fs::TempDir::new().unwrap();
+        let marker = tmp.path().join("canonical_skipped");
+        let marker2 = tmp.path().join("malformed_final_skipped");
+        let marker3 = tmp.path().join("bogus_final_skipped");
+        let marker_escaped = marker.display().to_string().replace('%', "%%");
+        let marker2_escaped = marker2.display().to_string().replace('%', "%%");
+        let marker3_escaped = marker3.display().to_string().replace('%', "%%");
+
+        let config = test_config(
+            r#"
+        Host alias
+            HostName real.example.com
+            User alice
+            Port 2222
+        Match final exec "test '%h:%n:%r:%u:%p:%k' = 'real.example.com:alias:alice:me:2222:alias'"
+            ForwardAgent yes
+            "#,
+        );
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+
+        let config = test_config(&format!(
+            r#"
+        Match canonical exec "touch '{marker_escaped}'"
+            Port 2222
+            "#
+        ));
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("port").map(String::as_str), Some("22"));
+        assert!(!marker.exists());
+
+        let config = test_config(&format!(
+            r#"
+        Match final exec
+            Port 2222
+        Match canonical exec "touch '{marker2_escaped}'"
+            Port 3333
+            "#
+        ));
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("port").map(String::as_str), Some("22"));
+        assert!(!marker2.exists());
+
+        let config = test_config(&format!(
+            r#"
+        Match final bogus
+            Port 2222
+        Match canonical exec "touch '{marker3_escaped}'"
+            Port 3333
+            "#
+        ));
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("port").map(String::as_str), Some("22"));
+        assert!(!marker3.exists());
     }
 }

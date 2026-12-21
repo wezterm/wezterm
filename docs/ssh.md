@@ -75,6 +75,11 @@ to match instead of matching every host. Because
 `wezterm.enumerate_ssh_hosts()` resolves each literal host, it also runs
 matching `Match exec` commands.
 
+`Match canonical` and `Match final` are now evaluated in a second pass when
+`Match final` is present or `CanonicalizeHostname` is `yes`, `true`, or
+`always`. WezTerm does not perform DNS-based hostname canonicalization
+(`CanonicalDomains` and `CanonicalizePermittedCNAMEs` are not applied).
+
 ### CLI Overrides
 
 `wezterm ssh` CLI allows overriding config settings via the command line.  This
