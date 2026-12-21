@@ -74,11 +74,12 @@ impl Pattern {
 #[derive(Clone, Eq, PartialEq, Debug)]
 enum Criteria {
     Host(Vec<Pattern>),
-    Exec(String),
+    Exec { command: String, negated: bool },
     OriginalHost(Vec<Pattern>),
     User(Vec<Pattern>),
     LocalUser(Vec<Pattern>),
     All,
+    Never,
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -86,6 +87,30 @@ enum Context {
     FirstPass,
     Canonical,
     Final,
+}
+
+fn is_valid_hostname(s: &str) -> bool {
+    !s.starts_with('-')
+        && !s
+            .chars()
+            .any(|c| "'`\"$\\;&<>|(){},".contains(c) || c.is_whitespace() || c.is_control())
+}
+
+fn is_valid_ruser(s: &str) -> bool {
+    if s.starts_with('-') {
+        return false;
+    }
+    let mut prev_ws = false;
+    for c in s.chars() {
+        if c.is_control() || "'`\";&<>|(){}$\\".contains(c) {
+            return false;
+        }
+        if prev_ws && c == '-' {
+            return false;
+        }
+        prev_ws = c.is_whitespace();
+    }
+    true
 }
 
 /// Represents `Host pattern,list` stanza in the config,
@@ -98,10 +123,26 @@ struct MatchGroup {
 }
 
 impl MatchGroup {
-    fn is_match(&self, hostname: &str, user: &str, local_user: &str, context: Context) -> bool {
+    fn never() -> Self {
+        Self {
+            criteria: vec![Criteria::Never],
+            context: Context::FirstPass,
+            options: ConfigMap::new(),
+        }
+    }
+
+    fn is_match(
+        &self,
+        config: &Config,
+        hostname: &str,
+        local_user: &str,
+        context: Context,
+        target: &ConfigMap,
+    ) -> bool {
         if self.context != context {
             return false;
         }
+        let user = target.get("user").map(String::as_str).unwrap_or(local_user);
         for c in &self.criteria {
             match c {
                 Criteria::Host(patterns) => {
@@ -109,8 +150,78 @@ impl MatchGroup {
                         return false;
                     }
                 }
-                Criteria::Exec(_) => {
-                    log::warn!("Match Exec is not implemented");
+                Criteria::Exec { command, negated } => {
+                    let match_host = config.resolve_match_hostname(hostname, target);
+                    if !is_valid_hostname(hostname)
+                        || !is_valid_hostname(&match_host)
+                        || !is_valid_ruser(user)
+                    {
+                        log::warn!(
+                            "Refusing to run Match Exec with unsafe hostname/user: \
+                             hostname=`{}`, match_host=`{}`, user=`{}`",
+                            hostname,
+                            match_host,
+                            user
+                        );
+                        return false;
+                    }
+
+                    let cmd = config.expand_match_exec_tokens(
+                        command,
+                        &match_host,
+                        hostname,
+                        local_user,
+                        target,
+                    );
+                    log::trace!("Evaluating Match Exec: {}", cmd);
+
+                    #[cfg(windows)]
+                    let mut process = {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        let comspec = config
+                            .resolve_env("COMSPEC")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "cmd".to_string());
+                        let mut process = std::process::Command::new(comspec);
+                        process.args(["/s", "/c"]);
+                        process.raw_arg(format!("\"{cmd}\""));
+                        process.creation_flags(CREATE_NO_WINDOW);
+                        process
+                    };
+                    #[cfg(not(windows))]
+                    let mut process = {
+                        let shell = config
+                            .resolve_env("SHELL")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "/bin/sh".to_string());
+                        let mut process = std::process::Command::new(shell);
+                        process.args(["-c", &cmd]);
+                        process
+                    };
+
+                    process
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::inherit());
+
+                    match process.status() {
+                        Ok(status) => match status.code() {
+                            Some(code) => {
+                                if (code == 0) == *negated {
+                                    return false;
+                                }
+                            }
+                            None => {
+                                log::warn!("Match Exec command `{}` exited abnormally", cmd);
+                                return false;
+                            }
+                        },
+                        Err(err) => {
+                            log::warn!("Failed to run Match Exec command `{}`: {}", cmd, err);
+                            return false;
+                        }
+                    }
                 }
                 Criteria::OriginalHost(patterns) => {
                     if !Pattern::match_group(hostname, patterns) {
@@ -130,10 +241,67 @@ impl MatchGroup {
                 Criteria::All => {
                     // Always matches
                 }
+                Criteria::Never => {
+                    return false;
+                }
             }
         }
         true
     }
+}
+
+fn split_match_tokens(s: &str) -> Result<Vec<String>, &'static str> {
+    let mut tokens = Vec::new();
+    let mut chars = s.chars().peekable();
+
+    while let Some(&first) = chars.peek() {
+        if first.is_ascii_whitespace() {
+            chars.next();
+            continue;
+        }
+        if first == '#' {
+            break;
+        }
+
+        let mut token = String::new();
+        let mut quote: Option<char> = None;
+
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.peek().copied() {
+                    Some('\'' | '"' | '\\') => {
+                        token.push(chars.next().unwrap());
+                    }
+                    Some(' ') if quote.is_none() => {
+                        token.push(chars.next().unwrap());
+                    }
+                    _ => {
+                        token.push('\\');
+                    }
+                },
+                _ if quote.is_none() && c.is_ascii_whitespace() => {
+                    break;
+                }
+                '"' | '\'' if quote.is_none() => {
+                    quote = Some(c);
+                }
+                _ if quote == Some(c) => {
+                    quote = None;
+                }
+                _ => {
+                    token.push(c);
+                }
+            }
+        }
+
+        if quote.is_some() {
+            return Err("unterminated quote");
+        }
+
+        tokens.push(token);
+    }
+
+    Ok(tokens)
 }
 
 /// Holds the ordered set of parsed options.
@@ -243,7 +411,7 @@ impl ParsedConfigFile {
                 let k = k.trim().to_lowercase();
                 let v = v[1..].trim();
 
-                let v = if v.starts_with('"') && v.ends_with('"') {
+                let v = if k != "match" && v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
                     &v[1..v.len() - 1]
                 } else {
                     v
@@ -290,10 +458,25 @@ impl ParsedConfigFile {
                 }
 
                 if k == "match" {
+                    let tokens = match split_match_tokens(v) {
+                        Ok(tokens) => tokens,
+                        Err(err) => {
+                            log::warn!("Invalid Match line `{}`: {}", line, err);
+                            groups.push(MatchGroup::never());
+                            continue;
+                        }
+                    };
+
+                    if tokens.is_empty() {
+                        log::warn!("Invalid Match line `{}`: missing criteria", line);
+                        groups.push(MatchGroup::never());
+                        continue;
+                    }
+
                     let mut criteria = vec![];
                     let mut context = Context::FirstPass;
 
-                    let mut tokens = v.split_ascii_whitespace();
+                    let mut tokens = tokens.into_iter();
 
                     while let Some(cname) = tokens.next() {
                         match cname.to_ascii_lowercase().as_str() {
@@ -306,32 +489,55 @@ impl ParsedConfigFile {
                             "final" => {
                                 context = Context::Final;
                             }
-                            "exec" => {
-                                criteria.push(Criteria::Exec(
-                                    tokens.next().unwrap_or("false").to_string(),
-                                ));
+                            "exec" | "!exec" => {
+                                let negated = cname.starts_with('!');
+                                match tokens.next() {
+                                    Some(command) if !command.is_empty() => {
+                                        criteria.push(Criteria::Exec { command, negated });
+                                    }
+                                    _ => {
+                                        log::warn!(
+                                            "Invalid Match line `{}`: missing command for `{}`",
+                                            line,
+                                            cname
+                                        );
+                                        criteria = vec![Criteria::Never];
+                                        context = Context::FirstPass;
+                                        break;
+                                    }
+                                }
                             }
-                            "host" => {
-                                criteria.push(Criteria::Host(parse_pattern_list(
-                                    tokens.next().unwrap_or(""),
-                                )));
+                            "host" | "originalhost" | "user" | "localuser" => {
+                                let arg = match tokens.next() {
+                                    Some(arg) if !arg.is_empty() => arg,
+                                    _ => {
+                                        log::warn!(
+                                            "Invalid Match line `{}`: missing argument for `{}`",
+                                            line,
+                                            cname
+                                        );
+                                        criteria = vec![Criteria::Never];
+                                        context = Context::FirstPass;
+                                        break;
+                                    }
+                                };
+                                let patterns = parse_pattern_list(&arg);
+                                match cname.to_ascii_lowercase().as_str() {
+                                    "host" => criteria.push(Criteria::Host(patterns)),
+                                    "originalhost" => {
+                                        criteria.push(Criteria::OriginalHost(patterns))
+                                    }
+                                    "user" => criteria.push(Criteria::User(patterns)),
+                                    "localuser" => criteria.push(Criteria::LocalUser(patterns)),
+                                    _ => unreachable!(),
+                                }
                             }
-                            "originalhost" => {
-                                criteria.push(Criteria::OriginalHost(parse_pattern_list(
-                                    tokens.next().unwrap_or(""),
-                                )));
+                            _ => {
+                                log::warn!("Unsupported Match criterion `{}` in `{}`", cname, line);
+                                criteria = vec![Criteria::Never];
+                                context = Context::FirstPass;
+                                break;
                             }
-                            "user" => {
-                                criteria.push(Criteria::User(parse_pattern_list(
-                                    tokens.next().unwrap_or(""),
-                                )));
-                            }
-                            "localuser" => {
-                                criteria.push(Criteria::LocalUser(parse_pattern_list(
-                                    tokens.next().unwrap_or(""),
-                                )));
-                            }
-                            _ => break,
                         }
                     }
 
@@ -363,6 +569,9 @@ impl ParsedConfigFile {
                 } else {
                     add_option(options, k, v);
                 }
+            } else if line.eq_ignore_ascii_case("match") {
+                log::warn!("Invalid Match line `{}`: missing criteria", line);
+                groups.push(MatchGroup::never());
             }
         }
     }
@@ -372,8 +581,8 @@ impl ParsedConfigFile {
     /// semantics are that the first match wins
     fn apply_matches(
         &self,
+        config: &Config,
         hostname: &str,
-        user: &str,
         local_user: &str,
         context: Context,
         target: &mut ConfigMap,
@@ -387,7 +596,7 @@ impl ParsedConfigFile {
             if group.context != Context::FirstPass {
                 needs_reparse = true;
             }
-            if group.is_match(hostname, user, local_user, context) {
+            if group.is_match(config, hostname, local_user, context, target) {
                 for (k, v) in &group.options {
                     target.entry(k.to_string()).or_insert_with(|| v.to_string());
                 }
@@ -506,6 +715,7 @@ impl Config {
     /// Resolve the configuration for a given host.
     /// The returned map will expand environment and tokens for options
     /// where that is specified.
+    /// Matching `Match exec` commands are executed during resolution.
     /// Note that in some configurations, the config should be parsed once
     /// to resolve the main configuration, and then based on some options
     /// (such as CanonicalHostname), the tokens should be updated and
@@ -520,13 +730,7 @@ impl Config {
         let mut needs_reparse = false;
 
         for config in &self.config_files {
-            if config.apply_matches(
-                host,
-                target_user,
-                &local_user,
-                Context::FirstPass,
-                &mut result,
-            ) {
+            if config.apply_matches(self, host, &local_user, Context::FirstPass, &mut result) {
                 needs_reparse = true;
             }
         }
@@ -673,62 +877,156 @@ impl Config {
         }
     }
 
-    /// Perform token substitution
-    fn expand_tokens(&self, value: &mut String, tokens: &[&str], token_map: &ConfigMap) {
-        let orig_value = value.to_string();
-        for &t in tokens {
-            if let Some(v) = token_map.get(t) {
-                *value = value.replace(t, v);
-            } else if t == "%i" {
-                *value = value.replace(t, &self.resolve_uid());
-            } else if t == "%u" {
-                *value = value.replace(t, &self.resolve_local_user());
-            } else if t == "%l" {
-                *value = value.replace(t, &self.resolve_local_host(false));
-            } else if t == "%L" {
-                *value = value.replace(t, &self.resolve_local_host(true));
-            } else if t == "%d" {
-                if let Some(home) = self.resolve_home() {
-                    let mut items = value
-                        .split_whitespace()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<String>>();
-                    for item in &mut items {
-                        if item.starts_with("~/") {
-                            item.replace_range(0..1, &home);
+    const MATCH_EXEC_TOKENS: &[&str] = &[
+        "%C", "%d", "%h", "%i", "%j", "%k", "%L", "%l", "%n", "%p", "%r", "%u",
+    ];
+
+    fn resolve_match_hostname<'a>(
+        &self,
+        original_host: &'a str,
+        target: &ConfigMap,
+    ) -> std::borrow::Cow<'a, str> {
+        if let Some(raw) = target.get("hostname") {
+            let mut expanded = raw.clone();
+            if let Some(tokens) = self.should_expand_tokens("hostname") {
+                let mut token_map = self.tokens.clone();
+                token_map.insert("%h".to_string(), original_host.to_string());
+                self.expand_tokens(&mut expanded, tokens, &token_map);
+            }
+            std::borrow::Cow::Owned(expanded)
+        } else {
+            std::borrow::Cow::Borrowed(original_host)
+        }
+    }
+
+    fn expand_percent_tokens(&self, value: &mut String, tokens: &[&str], token_map: &ConfigMap) {
+        let mut out = String::with_capacity(value.len());
+        let mut chars = value.chars();
+
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                out.push(c);
+                continue;
+            }
+            let ch = match chars.next() {
+                Some(ch) => ch,
+                None => {
+                    out.push('%');
+                    break;
+                }
+            };
+            if ch == '%' {
+                out.push('%');
+                continue;
+            }
+            let mut tok_buf = [0u8; 5];
+            tok_buf[0] = b'%';
+            let ch_len = ch.encode_utf8(&mut tok_buf[1..]).len();
+            let tok = std::str::from_utf8(&tok_buf[..1 + ch_len]).unwrap();
+            if !tokens.contains(&tok) {
+                out.push('%');
+                out.push(ch);
+                continue;
+            }
+            if let Some(v) = token_map.get(tok) {
+                out.push_str(v);
+            } else {
+                match tok {
+                    "%i" => out.push_str(&self.resolve_uid()),
+                    "%u" => out.push_str(&self.resolve_local_user()),
+                    "%l" => out.push_str(&self.resolve_local_host(false)),
+                    "%L" => out.push_str(&self.resolve_local_host(true)),
+                    "%d" => {
+                        if let Some(home) = self.resolve_home() {
+                            out.push_str(&home);
                         } else {
-                            *item = item.replace(t, &home);
+                            out.push_str("%d");
                         }
                     }
-                    *value = items.join(" ");
+                    // ProxyJump is not directly supported; expand %j to empty string.
+                    "%j" => {}
+                    // Tunnel forwarding is not supported; expand %T to NONE.
+                    "%T" => out.push_str("NONE"),
+                    // %C: Hash of %l%h%p%r%j
+                    "%C" => {
+                        use sha2::Digest;
+                        let mut c_value = "%l%h%p%r%j".to_string();
+                        self.expand_percent_tokens(&mut c_value, tokens, token_map);
+                        let hashed = hex::encode(sha2::Sha256::digest(c_value.as_bytes()));
+                        out.push_str(&hashed);
+                    }
+                    _ => {
+                        log::warn!("Unsupported token {tok} when evaluating `{value}`");
+                        out.push_str(tok);
+                    }
                 }
-            } else if t == "%j" {
-                // %j: The contents of the ProxyJump option, or the empty string if this option is unset
-                // We don't directly support ProxyJump, and this %j token referencing
-                // may technically put this into two-phase evaluation territory which
-                // we don't support.
-                // Let's silently gloss over this and treat this token as the empty
-                // string.
-                // Someone in the future will probably curse this.
-                *value = value.replace(t, "");
-            } else if t == "%T" {
-                // %T: The local tun(4) or tap(4) network interface assigned if tunnel
-                // forwarding was requested, or "NONE" otherwise.
-                // We don't support this function, so it is always NONE
-                *value = value.replace(t, "NONE");
-            } else if t == "%C" && value.contains("%C") {
-                // %C: Hash of %l%h%p%r%j
-                use sha2::Digest;
-                let mut c_value = "%l%h%p%r%j".to_string();
-                self.expand_tokens(&mut c_value, tokens, token_map);
-                let hashed = hex::encode(sha2::Sha256::digest(&c_value.as_bytes()));
-                *value = value.replace("%C", &hashed);
-            } else if value.contains(t) {
-                log::warn!("Unsupported token {t} when evaluating `{orig_value}`");
             }
         }
 
-        *value = value.replace("%%", "%");
+        *value = out;
+    }
+
+    fn expand_match_exec_tokens(
+        &self,
+        command: &str,
+        hostname: &str,
+        original_host: &str,
+        local_user: &str,
+        target: &ConfigMap,
+    ) -> String {
+        let mut token_map = self.tokens.clone();
+        let user = target.get("user").map(String::as_str).unwrap_or(local_user);
+        let port = target.get("port").map(String::as_str).unwrap_or("22");
+        // ssh_config(5) specifies the original hostname for default %k
+        // (OpenSSH's readconf.c Match exec uses the resolved hostname).
+        let key_alias = target
+            .get("hostkeyalias")
+            .map(String::as_str)
+            .unwrap_or(original_host);
+        let proxy_jump = target
+            .get("proxyjump")
+            .map(String::as_str)
+            .filter(|v| !v.eq_ignore_ascii_case("none"))
+            .unwrap_or("");
+
+        token_map.insert("%h".to_string(), hostname.to_string());
+        token_map.insert("%n".to_string(), original_host.to_string());
+        token_map.insert("%r".to_string(), user.to_string());
+        token_map.insert("%p".to_string(), port.to_string());
+        token_map.insert("%k".to_string(), key_alias.to_string());
+        token_map.insert("%j".to_string(), proxy_jump.to_string());
+        token_map
+            .entry("%u".to_string())
+            .or_insert_with(|| local_user.to_string());
+
+        let mut cmd = command.to_string();
+        self.expand_percent_tokens(&mut cmd, Self::MATCH_EXEC_TOKENS, &token_map);
+        cmd
+    }
+
+    /// Perform token substitution
+    fn expand_tokens(&self, value: &mut String, tokens: &[&str], token_map: &ConfigMap) {
+        if tokens.contains(&"%d") && !token_map.contains_key("%d") && value.contains("~/") {
+            if let Some(home) = self.resolve_home() {
+                let mut items = Vec::new();
+                for item in value.split_whitespace() {
+                    let (prefix, rest) = match item.strip_prefix("~/") {
+                        Some(rest) => (Some(home.as_str()), rest),
+                        None => (None, item),
+                    };
+                    let mut expanded = rest.to_string();
+                    self.expand_percent_tokens(&mut expanded, tokens, token_map);
+                    if let Some(home) = prefix {
+                        items.push(format!("{home}/{expanded}"));
+                    } else {
+                        items.push(expanded);
+                    }
+                }
+                *value = items.join(" ");
+                return;
+            }
+        }
+        self.expand_percent_tokens(value, tokens, token_map);
     }
 
     /// Resolve an environment variable; if an override is set use that,
@@ -1670,5 +1968,367 @@ Config {
             opts.get("userknownhostsfile").map(String::as_str),
             Some("/home/me/.ssh/known_hosts_example.com")
         );
+    }
+
+    #[test]
+    fn test_match_exec() {
+        // Middle block matches while first and trailing blocks fail, ensuring
+        // trailing Port 2222 does not apply when its Match exec fails.
+        let config = test_config(
+            r#"
+        Match exec "exit 1"
+            User foo
+        Match exec "exit 0"
+            User bar
+        Match exec "exit 1"
+            User baz
+            Port 2222
+            "#,
+        );
+        let opts = config.for_host("somehost");
+        assert_eq!(opts.get("user").map(String::as_str), Some("bar"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("22"));
+    }
+
+    #[test]
+    fn test_match_exec_negated() {
+        // Verify Match !exec inverts the exit code condition.
+        let config = test_config(
+            r#"
+        Match !exec "exit 0"
+            User foo
+            Port 2201
+        Match !exec "exit 1"
+            User bar
+            Port 2202
+            "#,
+        );
+        let opts = config.for_host("somehost");
+        assert_eq!(opts.get("user").map(String::as_str), Some("bar"));
+        assert_eq!(opts.get("port").map(String::as_str), Some("2202"));
+    }
+
+    #[test]
+    fn test_split_match_tokens() {
+        // Verify quote-aware Match splitting matches OpenSSH escaping and comments.
+        assert_eq!(
+            split_match_tokens(r#"exec "echo   a  'b'""#),
+            Ok(vec!["exec".to_string(), "echo   a  'b'".to_string()])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec "a \"b\" \\ c""#),
+            Ok(vec!["exec".to_string(), r#"a "b" \ c"#.to_string()])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec 'a \'b\' \\ c'"#),
+            Ok(vec!["exec".to_string(), r#"a 'b' \ c"#.to_string()])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec a\ b"#),
+            Ok(vec!["exec".to_string(), "a b".to_string()])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec a\db\"#),
+            Ok(vec!["exec".to_string(), r#"a\db\"#.to_string()])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec "a # b" c#d # trailing comment"#),
+            Ok(vec![
+                "exec".to_string(),
+                "a # b".to_string(),
+                "c#d".to_string(),
+            ])
+        );
+        assert_eq!(
+            split_match_tokens(r#"exec """#),
+            Ok(vec!["exec".to_string(), String::new()])
+        );
+        assert!(split_match_tokens("\"").is_err());
+        assert!(split_match_tokens("exec 'unclosed").is_err());
+    }
+
+    #[test]
+    fn test_match_exec_malformed_does_not_match_or_leak() {
+        // Verify malformed or unsupported Match lines fail closed without leaking options.
+        let config = test_config(
+            r#"
+        Host *
+            ForwardAgent no
+        Match
+            AddressFamily inet
+        Match exec "
+            Port 2222
+        Match "
+            User baduser
+        Match # comment
+            Compression yes
+        Match exec
+            ForwardX11 yes
+        Match exec ""
+            BatchMode yes
+        Match host * exec
+            CheckHostIP no
+        Match bogus
+            TcpKeepAlive no
+        Match exec="exit 0"
+            ServerAliveInterval 15
+        Match !canonical
+            ServerAliveCountMax 2
+        Match localnetwork 10.0.0.0/8
+            ControlMaster auto
+        Match host
+            ControlPath /tmp/ctrl
+        Match host ""
+            ControlPersist 5m
+        Match originalhost
+            ConnectTimeout 5
+        Match user
+            ConnectionAttempts 3
+        Match localuser
+            HashKnownHosts yes
+            "#,
+        );
+        assert!(config.enumerate_hosts().is_empty());
+        let opts = config.for_host("somehost");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("no"));
+        assert_eq!(opts.get("addressfamily"), None);
+        assert_eq!(opts.get("port").map(String::as_str), Some("22"));
+        assert_eq!(opts.get("user").map(String::as_str), Some("me"));
+        assert_eq!(opts.get("compression"), None);
+        assert_eq!(opts.get("forwardx11"), None);
+        assert_eq!(opts.get("batchmode"), None);
+        assert_eq!(opts.get("checkhostip"), None);
+        assert_eq!(opts.get("tcpkeepalive"), None);
+        assert_eq!(opts.get("serveraliveinterval"), None);
+        assert_eq!(opts.get("serveralivecountmax"), None);
+        assert_eq!(opts.get("controlmaster"), None);
+        assert_eq!(opts.get("controlpath"), None);
+        assert_eq!(opts.get("controlpersist"), None);
+        assert_eq!(opts.get("connecttimeout"), None);
+        assert_eq!(opts.get("connectionattempts"), None);
+        assert_eq!(opts.get("hashknownhosts"), None);
+    }
+
+    #[test]
+    fn test_match_exec_token_expansion() {
+        // Verify single-pass token expansion for Match exec without double-expansion or ~/ rewriting.
+        let mut fake_env = ConfigMap::new();
+        fake_env.insert("HOME".to_string(), "/home/me".to_string());
+        fake_env.insert("USER".to_string(), "me".to_string());
+        fake_env.insert("WEZTERM_SSH_UID".to_string(), "1000".to_string());
+
+        let mut config = Config::new();
+        config.assign_environment(fake_env);
+
+        let mut target = ConfigMap::new();
+        assert_eq!(
+            config.expand_match_exec_tokens(
+                "C=%C d=%d h=%h i=%i j=%j k=%k L=%L l=%l n=%n p=%p r=%r u=%u %%h=%%h %%%h=%%%h %",
+                "target-host",
+                "target-host",
+                "me",
+                &target,
+            ),
+            "C=fabc202dda3f2f6db142a44b6c503c9f68c0067640b8890ba424cdf2dcdb4f35 d=/home/me h=target-host i=1000 j= k=target-host L=localhost l=localhost n=target-host p=22 r=me u=me %h=%h %target-host=%target-host %"
+        );
+
+        assert_eq!(
+            config.expand_match_exec_tokens(
+                "h=%h n=%n k=%k",
+                "real.example.com",
+                "alias",
+                "me",
+                &target,
+            ),
+            "h=real.example.com n=alias k=alias"
+        );
+
+        target.insert("user".to_string(), "alice".to_string());
+        target.insert("port".to_string(), "2222".to_string());
+        target.insert("hostkeyalias".to_string(), "alias.example.com".to_string());
+        target.insert("proxyjump".to_string(), "none".to_string());
+        assert_eq!(
+            config.expand_match_exec_tokens("%r:%p:%k:%j", "target-host", "alias", "me", &target),
+            "alice:2222:alias.example.com:"
+        );
+
+        target.insert("proxyjump".to_string(), "NONE".to_string());
+        assert_eq!(
+            config.expand_match_exec_tokens("%j", "target-host", "alias", "me", &target),
+            ""
+        );
+
+        target.insert("proxyjump".to_string(), "jump.example.com".to_string());
+        assert_eq!(
+            config.expand_match_exec_tokens("%j", "target-host", "alias", "me", &target),
+            "jump.example.com"
+        );
+
+        assert_eq!(
+            config.expand_match_exec_tokens(
+                "echo   ~/bin/check  %h %p",
+                "host%p",
+                "host%p",
+                "me",
+                &ConfigMap::new(),
+            ),
+            "echo   ~/bin/check  host%p 22"
+        );
+    }
+
+    #[test]
+    fn test_match_exec_rejects_invalid_host_and_user() {
+        // Verify unsafe hostname and remote user values fail closed before spawning Match exec.
+        assert!(is_valid_hostname("example.com"));
+        assert!(is_valid_hostname("fe80::1%eth0"));
+        assert!(is_valid_hostname("host%p"));
+        assert!(!is_valid_hostname("-foo"));
+        assert!(!is_valid_hostname("a b"));
+        assert!(!is_valid_hostname("a;b"));
+        assert!(!is_valid_hostname("a'b"));
+        assert!(!is_valid_hostname("a\nb"));
+        assert!(!is_valid_hostname("a,b"));
+
+        assert!(is_valid_ruser("alice"));
+        assert!(is_valid_ruser("alice smith"));
+        assert!(!is_valid_ruser("-alice"));
+        assert!(!is_valid_ruser("alice -x"));
+        assert!(!is_valid_ruser("a;b"));
+        assert!(!is_valid_ruser("a\0b"));
+
+        let config = test_config(
+            r#"
+        Match exec "exit 0"
+            ForwardAgent yes
+        Match !exec "exit 1"
+            Compression yes
+            "#,
+        );
+        let opts = config.for_host("x'; echo hi; '");
+        assert_eq!(opts.get("forwardagent"), None);
+        assert_eq!(opts.get("compression"), None);
+
+        let config = test_config(
+            r#"
+        Host example.com
+            User -bad
+        Match exec "exit 0"
+            ForwardAgent yes
+        Match !exec "exit 1"
+            Compression yes
+            "#,
+        );
+        let opts = config.for_host("example.com");
+        assert_eq!(opts.get("forwardagent"), None);
+        assert_eq!(opts.get("compression"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_match_exec_unix_behavior() {
+        // Verify shell execution, token expansion, stdio redirection, signal/spawn failure,
+        // unsafe host rejection, and short-circuiting on Unix.
+        let tmp = assert_fs::TempDir::new().unwrap();
+        let marker = tmp.path().join("short_circuit");
+        let marker2 = tmp.path().join("malformed_trailing_exec");
+        let marker3 = tmp.path().join("malformed_trailing_bogus");
+        let marker4 = tmp.path().join("malformed_trailing_host");
+        let marker5 = tmp.path().join("unsafe_host_marker");
+        let marker_escaped = marker.display().to_string().replace('%', "%%");
+        let marker2_escaped = marker2.display().to_string().replace('%', "%%");
+        let marker3_escaped = marker3.display().to_string().replace('%', "%%");
+        let marker4_escaped = marker4.display().to_string().replace('%', "%%");
+
+        let config = test_config(&format!(
+            r#"
+        Host somehost
+            User alice
+            Port 2222
+        Match exec "test '%h:%r:%u:%p:%%h' = 'somehost:alice:me:2222:%''h'"
+            ForwardAgent yes
+        Match exec "read _line"
+            Compression yes
+        Match host other exec "touch '{marker_escaped}'"
+            ForwardX11 yes
+        Match exec "touch '{marker2_escaped}'" exec
+            BatchMode yes
+        Match exec "touch '{marker3_escaped}'" bogus
+            CheckHostIP no
+        Match exec "touch '{marker4_escaped}'" host
+            TcpKeepAlive no
+        Match exec "kill -9 $$"
+            ExitOnForwardFailure yes
+        Match !exec "kill -9 $$"
+            ServerAliveInterval 10
+            "#
+        ));
+
+        let opts = config.for_host("somehost");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+        assert_eq!(opts.get("compression"), None);
+        assert_eq!(opts.get("forwardx11"), None);
+        assert_eq!(opts.get("batchmode"), None);
+        assert_eq!(opts.get("checkhostip"), None);
+        assert_eq!(opts.get("tcpkeepalive"), None);
+        assert_eq!(opts.get("exitonforwardfailure"), None);
+        assert_eq!(opts.get("serveraliveinterval"), None);
+        assert!(!marker.exists());
+        assert!(!marker2.exists());
+        assert!(!marker3.exists());
+        assert!(!marker4.exists());
+
+        let config = test_config(
+            r#"
+        Host alias
+            HostName %h.example.com
+        Match exec "test '%h:%n:%k' = 'alias.example.com:alias:alias'"
+            ForwardAgent yes
+            "#,
+        );
+        let opts = config.for_host("alias");
+        assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+
+        let mut bad_shell_env = ConfigMap::new();
+        bad_shell_env.insert("HOME".to_string(), "/home/me".to_string());
+        bad_shell_env.insert("USER".to_string(), "me".to_string());
+        bad_shell_env.insert(
+            "SHELL".to_string(),
+            "/nonexistent/wezterm-test-shell".to_string(),
+        );
+        let mut config = Config::new();
+        config.assign_environment(bad_shell_env);
+        config.add_config_string(
+            r#"
+        Match !exec "exit 0"
+            ForwardAgent yes
+        Match !exec "exit 1"
+            Compression yes
+            "#,
+        );
+        let opts = config.for_host("somehost");
+        assert_eq!(opts.get("forwardagent"), None);
+        assert_eq!(opts.get("compression"), None);
+
+        let config = test_config(
+            r#"
+        Match exec "test '%h' = 'foo'"
+            ForwardAgent yes
+            "#,
+        );
+        let opts = config.for_host(format!("x'; touch '{}'; '", marker5.display()));
+        assert_eq!(opts.get("forwardagent"), None);
+        assert!(!marker5.exists());
+
+        #[cfg(target_os = "linux")]
+        {
+            let config = test_config(
+                r#"
+            Match exec "test /dev/fd/1 -ef /dev/null"
+                ForwardAgent yes
+                "#,
+            );
+            let opts = config.for_host("somehost");
+            assert_eq!(opts.get("forwardagent").map(String::as_str), Some("yes"));
+        }
     }
 }

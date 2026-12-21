@@ -67,6 +67,14 @@ session; the packets are sent in a fire-and-forget manner as a least effort way
 to keep some traffic flowing on the connection to persuade intervening network
 hardware to keep the session alive.
 
+`Match exec` and `Match !exec` are now supported. Commands run synchronously
+under `$SHELL -c` (falling back to `/bin/sh`) on Unix and `%COMSPEC% /s /c`
+(falling back to `cmd`) on Windows, with `stdin` and `stdout` redirected to
+null and `stderr` inherited. Unsupported or malformed `Match` lines now fail
+to match instead of matching every host. Because
+`wezterm.enumerate_ssh_hosts()` resolves each literal host, it also runs
+matching `Match exec` commands.
+
 ### CLI Overrides
 
 `wezterm ssh` CLI allows overriding config settings via the command line.  This
