@@ -393,6 +393,64 @@ fn test_ed() {
     );
 }
 
+/// Sends a DECRQM query for `mode` and returns the terminal's reply.
+fn query_dec_mode(
+    term: &mut TestTerm,
+    replies: &std::sync::mpsc::Receiver<Vec<u8>>,
+    mode: u16,
+) -> String {
+    term.print(format!("\x1b[?{mode}$p"));
+    let mut reply = Vec::new();
+    while !reply.ends_with(b"$y") {
+        let chunk = replies
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("no DECRQM reply");
+        reply.extend_from_slice(&chunk);
+    }
+    String::from_utf8(reply).unwrap()
+}
+
+/// DECSCNM (mode 5) and the alternate screen modes (47, 1047 and 1049)
+/// are all implemented, so DECRQM must report their state rather than
+/// answering "not recognized".
+#[test]
+fn test_decrqm_reverse_video_and_alt_screen() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut term = TestTerm::with_writer(2, 8, 0, Box::new(ReplyWriter(tx)));
+
+    // Reverse video is off in a new terminal
+    k9::assert_equal!(query_dec_mode(&mut term, &rx, 5), "\x1b[?5;2$y");
+
+    // Setting it is reported
+    term.set_mode("?5", true);
+    k9::assert_equal!(query_dec_mode(&mut term, &rx, 5), "\x1b[?5;1$y");
+
+    // Resetting it is reported too
+    term.set_mode("?5", false);
+    k9::assert_equal!(query_dec_mode(&mut term, &rx, 5), "\x1b[?5;2$y");
+
+    for mode in [47, 1047, 1049] {
+        // On the primary screen all three modes are reset
+        for queried in [47, 1047, 1049] {
+            k9::assert_equal!(
+                query_dec_mode(&mut term, &rx, queried),
+                format!("\x1b[?{queried};2$y")
+            );
+        }
+
+        // Any of them switches to the alternate screen, so all three are set
+        term.set_mode(&format!("?{mode}"), true);
+        for queried in [47, 1047, 1049] {
+            k9::assert_equal!(
+                query_dec_mode(&mut term, &rx, queried),
+                format!("\x1b[?{queried};1$y")
+            );
+        }
+
+        term.set_mode(&format!("?{mode}"), false);
+    }
+}
+
 #[test]
 fn test_ed_erase_scrollback() {
     let mut term = TestTerm::new(3, 3, 3);

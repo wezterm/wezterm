@@ -1729,6 +1729,10 @@ impl TerminalState {
                 self.reverse_video_mode = false;
             }
 
+            Mode::QueryDecPrivateMode(DecPrivateMode::Code(DecPrivateModeCode::ReverseVideo)) => {
+                self.decqrm_response(mode, true, self.reverse_video_mode);
+            }
+
             Mode::SetDecPrivateMode(DecPrivateMode::Code(DecPrivateModeCode::Select132Columns))
             | Mode::ResetDecPrivateMode(DecPrivateMode::Code(
                 DecPrivateModeCode::Select132Columns,
@@ -1822,6 +1826,15 @@ impl TerminalState {
                     self.screen.activate_primary_screen(self.seqno);
                     self.pen = CellAttributes::default();
                 }
+            }
+
+            Mode::QueryDecPrivateMode(DecPrivateMode::Code(
+                DecPrivateModeCode::EnableAlternateScreen
+                | DecPrivateModeCode::OptEnableAlternateScreen
+                | DecPrivateModeCode::ClearAndEnableAlternateScreen,
+            )) => {
+                let active = self.screen.is_alt_screen_active();
+                self.decqrm_response(mode, true, active);
             }
 
             Mode::SetDecPrivateMode(DecPrivateMode::Code(
