@@ -432,3 +432,29 @@ fn fallback_enum_both_fail_returns_fallback_failed() {
         "fallback error should mention the fallback type name, got: {fallback_error}",
     );
 }
+
+#[cfg(feature = "std")]
+#[test]
+fn duration_from_invalid_seconds() {
+    use std::time::Duration;
+
+    // A negative, NaN or out of range number of seconds is a config error,
+    // not a panic inside Duration::from_secs_f64.
+    for bad in [
+        Value::I64(-1),
+        Value::F64(OrderedFloat(-0.5)),
+        Value::F64(OrderedFloat(f64::NAN)),
+        Value::F64(OrderedFloat(f64::INFINITY)),
+        Value::F64(OrderedFloat(1e30)),
+    ] {
+        assert!(
+            Duration::from_dynamic(&bad, Default::default()).is_err(),
+            "{bad:?} should be rejected"
+        );
+    }
+
+    assert_eq!(
+        Duration::from_dynamic(&Value::F64(OrderedFloat(1.5)), Default::default()).unwrap(),
+        Duration::from_millis(1500)
+    );
+}

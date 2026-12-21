@@ -70,7 +70,7 @@ impl FromDynamic for ordered_float::NotNan<f64> {
 impl FromDynamic for std::time::Duration {
     fn from_dynamic(value: &Value, options: FromDynamicOptions) -> Result<Self, Error> {
         let f = f64::from_dynamic(value, options)?;
-        Ok(std::time::Duration::from_secs_f64(f))
+        std::time::Duration::try_from_secs_f64(f).map_err(|e| Error::Message(e.to_string()))
     }
 }
 
