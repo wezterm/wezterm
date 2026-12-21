@@ -178,9 +178,16 @@ impl SessionInner {
             }
         }
         sess.set_option(libssh_rs::SshOption::Hostname(hostname.clone()))?;
-        sess.set_option(libssh_rs::SshOption::User(Some(user)))?;
+        sess.set_option(libssh_rs::SshOption::User(Some(user.clone())))?;
         sess.set_option(libssh_rs::SshOption::Port(port))?;
         sess.options_parse_config(None)?; // FIXME: overridden config path?
+
+        // Re-apply resolved target values because libssh overwrites host,
+        // username, and port if a matching ssh_config stanza sets them.
+        // User must follow Hostname because SSH_OPTIONS_HOST can set username.
+        sess.set_option(libssh_rs::SshOption::Hostname(hostname.clone()))?;
+        sess.set_option(libssh_rs::SshOption::User(Some(user)))?;
+        sess.set_option(libssh_rs::SshOption::Port(port))?;
         if let Some(agent) = self.config.get("identityagent") {
             sess.set_option(libssh_rs::SshOption::IdentityAgent(Some(agent.clone())))?;
         }
