@@ -304,6 +304,7 @@ pub struct TerminalState {
     application_cursor_keys: bool,
     modify_other_keys: Option<i64>,
 
+    /// DECANM: set means ANSI mode (the normal state), reset means VT52 mode.
     dec_ansi_mode: bool,
 
     /// https://vt100.net/dec/ek-vt38t-ug-001.pdf#page=132 has a
@@ -545,7 +546,7 @@ impl TerminalState {
             insert: false,
             application_cursor_keys: false,
             modify_other_keys: None,
-            dec_ansi_mode: false,
+            dec_ansi_mode: true,
             sixel_display_mode: false,
             use_private_color_registers_for_each_graphic: false,
             color_map,

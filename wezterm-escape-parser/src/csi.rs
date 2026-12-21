@@ -885,7 +885,8 @@ pub enum DecPrivateModeCode {
     ApplicationCursorKeys = 1,
 
     /// https://vt100.net/docs/vt510-rm/DECANM.html
-    /// Behave like a vt52
+    /// When set, the terminal is in ANSI mode (the default).
+    /// When reset, it behaves like a VT52.
     DecAnsiMode = 2,
 
     /// https://vt100.net/docs/vt510-rm/DECCOLM.html
