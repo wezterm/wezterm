@@ -943,7 +943,8 @@ impl TerminalState {
     /// If bracketed paste mode is enabled, the paste is enclosed
     /// in the bracketing, otherwise it is fed to the writer as-is.
     /// De-fang the text by removing any embedded bracketed paste
-    /// sequence that may be present.
+    /// sequence that may be present, and replacing ASCII C0 control
+    /// characters (other than HT, LF, and CR) and DEL with spaces.
     pub fn send_paste(&mut self, text: &str) -> Result<(), Error> {
         let mut buf = String::new();
         if self.bracketed_paste {
@@ -958,7 +959,14 @@ impl TerminalState {
 
         let canon = canon.canonicalize(text);
         let de_fanged = canon.replace("\x1b[200~", "").replace("\x1b[201~", "");
-        buf.push_str(&de_fanged);
+        buf.reserve(de_fanged.len());
+        buf.extend(de_fanged.chars().map(|c| {
+            if c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r') {
+                ' '
+            } else {
+                c
+            }
+        }));
 
         if self.bracketed_paste {
             buf.push_str("\x1b[201~");
@@ -2969,5 +2977,113 @@ mod test {
         let response = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         // 7369746D is hex for "sitm"; 1B5B336D is hex for the SGR italics sequence.
         assert_eq!(response, "\x1bP1+r7369746D=1B5B336D\x1b\\");
+    }
+
+    fn capture_paste(bracketed: bool, input: &str) -> String {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let (mut state, flushed_rx) = capture_terminal(&buffer);
+
+        if bracketed {
+            let mut performer = performer::Performer::new(&mut state);
+            performer.perform(Action::CSI(CSI::Mode(Mode::SetDecPrivateMode(
+                DecPrivateMode::Code(DecPrivateModeCode::BracketedPaste),
+            ))));
+        }
+
+        state.send_paste(input).unwrap();
+        flushed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminal did not flush pasted text");
+
+        let captured = buffer.lock().unwrap().clone();
+        String::from_utf8(captured).unwrap()
+    }
+
+    #[test]
+    fn send_paste_sanitizes_control_chars_in_bracketed_paste() {
+        // Default TestConfig with bracketed paste enabled via DECSET 2004:
+        // signal-generating C0 controls (^C, ^\, ^Z) must be replaced with spaces
+        // so the PTY line discipline cannot interrupt the active process.
+        assert_eq!(
+            capture_paste(true, "abc\x03def"),
+            "\x1b[200~abc def\x1b[201~"
+        );
+        assert_eq!(
+            capture_paste(true, "abc\x1cdef"),
+            "\x1b[200~abc def\x1b[201~"
+        );
+        assert_eq!(
+            capture_paste(true, "abc\x1adef"),
+            "\x1b[200~abc def\x1b[201~"
+        );
+
+        // Every C0 control other than HT (0x09), LF (0x0A), CR (0x0D), plus DEL (0x7F),
+        // should become a space while preserving length.
+        let mut all_disallowed = String::new();
+        for b in 0x00u8..=0x1f {
+            if !matches!(b, b'\t' | b'\n' | b'\r') {
+                all_disallowed.push(b as char);
+            }
+        }
+        all_disallowed.push('\x7f');
+        let expected_spaces = " ".repeat(all_disallowed.len());
+        assert_eq!(
+            capture_paste(true, &all_disallowed),
+            format!("\x1b[200~{expected_spaces}\x1b[201~")
+        );
+
+        // Nested bracketed-paste markers still cannot leak a raw ESC after defanging.
+        assert_eq!(
+            capture_paste(true, "a\x1b[20\x1b[201~1~b"),
+            "\x1b[200~a [201~b\x1b[201~"
+        );
+    }
+
+    #[test]
+    fn send_paste_sanitizes_control_chars_unbracketed() {
+        // Control characters and DEL are also replaced with spaces when bracketed paste is off.
+        assert_eq!(capture_paste(false, "abc\x03def"), "abc def");
+        assert_eq!(capture_paste(false, "abc\x1cdef"), "abc def");
+        assert_eq!(capture_paste(false, "abc\x1adef"), "abc def");
+        assert_eq!(capture_paste(false, "abc\x7fdef"), "abc def");
+
+        // Control-only input preserves exact length.
+        assert_eq!(capture_paste(false, "\x00\x03\x1a\x1c\x7f"), "     ");
+
+        // Multibyte Unicode text around control characters preserves both char and UTF-8 byte length.
+        let unicode_input = "한글\x03🚀\x7f日本語";
+        let unicode_out = capture_paste(false, unicode_input);
+        assert_eq!(unicode_out, "한글 🚀 日本語");
+        assert_eq!(unicode_out.len(), unicode_input.len());
+        assert_eq!(unicode_out.chars().count(), unicode_input.chars().count());
+    }
+
+    #[test]
+    fn send_paste_preserves_whitespace_defang_empty_and_c1() {
+        // Empty input.
+        assert_eq!(capture_paste(true, ""), "\x1b[200~\x1b[201~");
+        assert_eq!(capture_paste(false, ""), "");
+
+        // Bracketed paste preserves HT, LF, CR, and CRLF verbatim and strips embedded paste markers.
+        assert_eq!(
+            capture_paste(true, "a\tb\nc\rd\r\ne"),
+            "\x1b[200~a\tb\nc\rd\r\ne\x1b[201~"
+        );
+        assert_eq!(
+            capture_paste(true, "foo\x1b[200~bar\x1b[201~baz"),
+            "\x1b[200~foobarbaz\x1b[201~"
+        );
+
+        // Unbracketed paste preserves HT, strips embedded paste markers, and keeps default newline canonicalization.
+        let nl = NewlineCanon::default().canonicalize("a\r\nb\nc");
+        assert_eq!(capture_paste(false, "a\t\x1b[200~x\x1b[201~"), "a\tx");
+        assert_eq!(capture_paste(false, "a\r\nb\nc"), nl);
+
+        // C1 controls (U+0080..=U+009F) are multi-byte UTF-8 and left untouched (matching xterm UTF-8 mode and Ghostty).
+        let c1_input = "a\u{0085}b\u{009b}201~c";
+        assert_eq!(
+            capture_paste(true, c1_input),
+            format!("\x1b[200~{c1_input}\x1b[201~")
+        );
     }
 }
