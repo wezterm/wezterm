@@ -60,7 +60,11 @@ all of these are meaningful on all platforms:
 Alternatively, a single unicode character can be specified to indicate
 pressing the corresponding key.
 
-Pay attention to the case of the text that you use and the state of the `SHIFT` modifier, as `key="A"` will match 
+For mapped keys, the match is case-sensitive. For example,
+`key="mapped:A", mods="NONE"` matches an uppercase `A` produced by the
+keyboard layout. For ASCII letters, WezTerm folds `SHIFT` into the character,
+so `key="mapped:a", mods="SHIFT"` is equivalent. For physical keys, specify
+`SHIFT` explicitly when the binding should require it.
 
 ### Physical vs Mapped Key Assignments
 
