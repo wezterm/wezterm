@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
-use termwiz::input::KeyEvent;
+use termwiz::input::{KeyEvent, KeyboardEncoding};
 use termwiz::surface::SequenceNo;
 use url::Url;
 use wezterm_dynamic::Value;
@@ -45,6 +45,7 @@ pub struct ClientPane {
     clipboard: Mutex<Option<Arc<dyn Clipboard>>>,
     mouse_grabbed: Mutex<bool>,
     alt_screen_active: Mutex<bool>,
+    keyboard_encoding: Mutex<KeyboardEncoding>,
     ignore_next_kill: Mutex<bool>,
     user_vars: Mutex<HashMap<String, String>>,
     config: Mutex<Option<Arc<dyn TerminalConfiguration>>>,
@@ -128,6 +129,7 @@ impl ClientPane {
             clipboard: Mutex::new(None),
             mouse_grabbed: Mutex::new(false),
             alt_screen_active: Mutex::new(false),
+            keyboard_encoding: Mutex::new(KeyboardEncoding::Xterm),
             ignore_next_kill: Mutex::new(false),
             unseen_output: Mutex::new(false),
             user_vars: Mutex::new(HashMap::new()),
@@ -141,6 +143,7 @@ impl ClientPane {
             Pdu::GetPaneRenderChangesResponse(mut delta) => {
                 *self.mouse_grabbed.lock() = delta.mouse_grabbed;
                 *self.alt_screen_active.lock() = delta.alt_screen_active;
+                *self.keyboard_encoding.lock() = delta.keyboard_encoding;
 
                 let bonus_lines = std::mem::take(&mut delta.bonus_lines);
                 let client = { Arc::clone(&self.renderable.lock().inner.borrow().client) };
@@ -310,6 +313,10 @@ impl Pane for ClientPane {
         self.renderable.lock().get_current_seqno()
     }
 
+    fn get_keyboard_encoding(&self) -> KeyboardEncoding {
+        *self.keyboard_encoding.lock()
+    }
+
     fn get_changed_since(
         &self,
         lines: Range<StableRowIndex>,
@@ -361,6 +368,8 @@ impl Pane for ClientPane {
     }
 
     fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
+        // Writes are user input: count them as sends for the laggy-connection indicator.
+        self.renderable.lock().inner.borrow_mut().update_last_send();
         MutexGuard::map(self.writer.lock(), |writer| {
             let w: &mut dyn std::io::Write = writer;
             w
@@ -650,12 +659,23 @@ struct PaneWriter {
 
 impl std::io::Write for PaneWriter {
     fn write(&mut self, data: &[u8]) -> Result<usize, std::io::Error> {
-        promise::spawn::block_on(self.client.client.write_to_pane(WriteToPane {
-            pane_id: self.remote_pane_id,
-            data: data.to_vec(),
-        }))
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{}", e)))?;
-        Ok(data.len())
+        // Send without waiting for the reply, so the GUI thread doesn't block on
+        // every key event. Tasks run in spawn order, so writes stay ordered.
+        let client = Arc::clone(&self.client);
+        let pane_id = self.remote_pane_id;
+        let len = data.len();
+        let data = data.to_vec();
+        promise::spawn::spawn_into_main_thread(async move {
+            if let Err(err) = client
+                .client
+                .write_to_pane(WriteToPane { pane_id, data })
+                .await
+            {
+                log::error!("write_to_pane {pane_id}: {err:#}");
+            }
+        })
+        .detach();
+        Ok(len)
     }
 
     fn flush(&mut self) -> Result<(), std::io::Error> {

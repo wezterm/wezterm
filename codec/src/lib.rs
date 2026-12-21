@@ -442,7 +442,7 @@ macro_rules! pdu {
 /// The overall version of the codec.
 /// This must be bumped when backwards incompatible changes
 /// are made to the types and protocol.
-pub const CODEC_VERSION: usize = 46;
+pub const CODEC_VERSION: usize = 47;
 
 // Defines the Pdu enum.
 // Each struct has an explicit identifying number.
@@ -927,6 +927,8 @@ pub struct GetPaneRenderChangesResponse {
 
     pub input_serial: Option<InputSerial>,
     pub seqno: SequenceNo,
+    /// Lets the client encode keys (kitty, win32-input-mode) locally
+    pub keyboard_encoding: termwiz::input::KeyboardEncoding,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Debug)]
@@ -1173,6 +1175,20 @@ mod test {
             assert_eq!(decoded.data, payload);
             serial += 1;
         }
+    }
+
+    // The keyboard encoding, including kitty flags, survives a round trip
+    // through the wire format.
+    #[test]
+    fn keyboard_encoding_round_trip() {
+        use termwiz::escape::csi::KittyKeyboardFlags;
+        use termwiz::input::KeyboardEncoding;
+        let enc = KeyboardEncoding::Kitty(
+            KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES | KittyKeyboardFlags::REPORT_EVENT_TYPES,
+        );
+        let (data, compressed) = serialize(&enc).unwrap();
+        let decoded: KeyboardEncoding = deserialize(data.as_slice(), compressed).unwrap();
+        assert_eq!(decoded, enc);
     }
 
     #[test]
