@@ -80,6 +80,11 @@ matching `Match exec` commands.
 `always`. WezTerm does not perform DNS-based hostname canonicalization
 (`CanonicalDomains` and `CanonicalizePermittedCNAMEs` are not applied).
 
+`GlobalKnownHostsFile` is now forwarded to the `libssh` backend (first
+whitespace-separated path only, with `none` disabling it). The `ssh2` backend
+is unchanged, and vendored `libssh` skips `@cert-authority` and `@revoked`
+lines.
+
 ### CLI Overrides
 
 `wezterm ssh` CLI allows overriding config settings via the command line.  This

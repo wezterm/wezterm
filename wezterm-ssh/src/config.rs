@@ -2608,4 +2608,35 @@ Config {
         assert_eq!(opts.get("port").map(String::as_str), Some("22"));
         assert!(!marker3.exists());
     }
+
+    #[test]
+    fn test_global_known_hosts() {
+        // Verify GlobalKnownHostsFile resolves in second-pass Match blocks and stays unexpanded.
+        let config = test_config(
+            r#"
+        CanonicalizeHostname always
+        Match canonical all
+            GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2
+            Port 2222
+            "#,
+        );
+        let opts = config.for_host("example.com");
+        assert_eq!(
+            opts.get("globalknownhostsfile").map(String::as_str),
+            Some("/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2")
+        );
+        assert_eq!(opts.get("port").map(String::as_str), Some("2222"));
+
+        let config = test_config(
+            r#"
+        Host example.com
+            GlobalKnownHostsFile /etc/ssh/%h_${HOME}_known_hosts
+            "#,
+        );
+        let opts = config.for_host("example.com");
+        assert_eq!(
+            opts.get("globalknownhostsfile").map(String::as_str),
+            Some("/etc/ssh/%h_${HOME}_known_hosts")
+        );
+    }
 }

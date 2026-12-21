@@ -70,6 +70,9 @@ impl crate::sessioninner::SessionInner {
                         break;
                     }
                 }
+                if file.is_none() {
+                    file = global_known_hosts_fallback(&self.config);
+                }
 
                 let failed = HostVerificationFailed {
                     remote_address: format!("{hostname}:{port}"),
@@ -207,5 +210,45 @@ impl crate::sessioninner::SessionInner {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(feature = "libssh-rs")]
+fn global_known_hosts_fallback(config: &crate::ConfigMap) -> Option<std::path::PathBuf> {
+    config
+        .get("globalknownhostsfile")
+        .and_then(|kh| kh.split_whitespace().next())
+        .filter(|kh| !kh.eq_ignore_ascii_case("none"))
+        .map(Into::into)
+}
+
+#[cfg(all(test, feature = "libssh-rs"))]
+mod test {
+    use super::global_known_hosts_fallback;
+    use crate::ConfigMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn test_global_known_hosts_fallback() {
+        let mut config = ConfigMap::new();
+        assert_eq!(global_known_hosts_fallback(&config), None);
+
+        for disabled in ["", "   ", "none", "NONE"] {
+            config.insert("globalknownhostsfile".to_string(), disabled.to_string());
+            assert_eq!(
+                global_known_hosts_fallback(&config),
+                None,
+                "disabled={disabled:?}"
+            );
+        }
+
+        config.insert(
+            "globalknownhostsfile".to_string(),
+            "/etc/ssh/a /etc/ssh/b".to_string(),
+        );
+        assert_eq!(
+            global_known_hosts_fallback(&config),
+            Some(PathBuf::from("/etc/ssh/a"))
+        );
     }
 }

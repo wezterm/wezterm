@@ -106,3 +106,67 @@ fn user_known_hosts_escapes_percent() {
 
     assert_eq!(connect_outcome(config), ConnectOutcome::Authenticated);
 }
+
+#[test]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), ignore)]
+#[cfg_attr(not(feature = "libssh-rs"), ignore)]
+fn global_known_hosts_accepts_first_entry_and_escapes_percent() {
+    if !sshd_available() {
+        return;
+    }
+    // Verify the first GlobalKnownHostsFile entry is used and literal '%' is escaped.
+    let sshd = Sshd::spawn(Default::default()).unwrap();
+    let global_hosts = sshd.tmp.child("100%_global_known_hosts");
+    write_known_hosts_entry(global_hosts.path(), &sshd, "ssh_host_rsa_key.pub");
+
+    let mut config = base_config_for_sshd(&sshd);
+    config.insert("userknownhostsfile".to_string(), "/dev/null".to_string());
+    config.insert(
+        "globalknownhostsfile".to_string(),
+        format!("{} /nonexistent", global_hosts.path().display()),
+    );
+
+    assert_eq!(connect_outcome(config), ConnectOutcome::Authenticated);
+}
+
+#[test]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), ignore)]
+#[cfg_attr(not(feature = "libssh-rs"), ignore)]
+fn global_known_hosts_none_prompts_for_verification() {
+    if !sshd_available() {
+        return;
+    }
+    // Verify GlobalKnownHostsFile=none connects cleanly and prompts for verification,
+    // while test_libssh_global_known_hosts_path checks the /dev/null mapping.
+    let sshd = Sshd::spawn(Default::default()).unwrap();
+    let mut config = base_config_for_sshd(&sshd);
+    config.insert("userknownhostsfile".to_string(), "/dev/null".to_string());
+    config.insert("globalknownhostsfile".to_string(), "none".to_string());
+
+    assert_eq!(connect_outcome(config), ConnectOutcome::HostVerify);
+}
+
+#[test]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), ignore)]
+#[cfg_attr(not(feature = "libssh-rs"), ignore)]
+fn global_known_hosts_mismatch_reports_file_when_user_file_blank() {
+    if !sshd_available() {
+        return;
+    }
+    // Verify host key mismatch falls back to GlobalKnownHostsFile when userknownhostsfile is blank.
+    let sshd = Sshd::spawn(Default::default()).unwrap();
+    let wrong = sshd.tmp.child("wrong_global_known_hosts");
+    write_known_hosts_entry(wrong.path(), &sshd, "id_rsa.pub");
+
+    let mut config = base_config_for_sshd(&sshd);
+    config.insert("userknownhostsfile".to_string(), String::new());
+    config.insert(
+        "globalknownhostsfile".to_string(),
+        format!("{} /nonexistent", wrong.path().display()),
+    );
+
+    assert_eq!(
+        connect_outcome(config),
+        ConnectOutcome::HostVerificationFailed(Some(wrong.path().to_path_buf()))
+    );
+}
