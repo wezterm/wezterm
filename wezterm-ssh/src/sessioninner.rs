@@ -198,7 +198,10 @@ impl SessionInner {
         }
         if let Some(kh) = self.config.get("userknownhostsfile") {
             for file in kh.split_whitespace() {
-                sess.set_option(libssh_rs::SshOption::KnownHosts(Some(file.to_string())))?;
+                // libssh runs ssh_path_expand_escape on knownhosts during connect().
+                sess.set_option(libssh_rs::SshOption::KnownHosts(Some(
+                    file.replace('%', "%%"),
+                )))?;
                 break;
             }
         }

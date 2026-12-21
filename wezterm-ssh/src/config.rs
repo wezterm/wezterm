@@ -621,7 +621,7 @@ impl Config {
     fn should_expand_tokens(&self, key: &str) -> Option<&[&str]> {
         match key {
             "certificatefile" | "controlpath" | "identityagent" | "identityfile"
-            | "localforward" | "remotecommand" | "remoteforward" | "userknownkostsfile" => {
+            | "localforward" | "remotecommand" | "remoteforward" | "userknownhostsfile" => {
                 Some(&["%C", "%d", "%h", "%i", "%L", "%l", "%n", "%p", "%r", "%u"])
             }
             "hostname" => Some(&["%h"]),
@@ -802,6 +802,16 @@ impl Config {
 mod test {
     use super::*;
     use k9::snapshot;
+
+    fn test_config(s: &str) -> Config {
+        let mut fake_env = ConfigMap::new();
+        fake_env.insert("HOME".to_string(), "/home/me".to_string());
+        fake_env.insert("USER".to_string(), "me".to_string());
+        let mut config = Config::new();
+        config.assign_environment(fake_env);
+        config.add_config_string(s);
+        config
+    }
 
     #[test]
     fn parse_keepalive() {
@@ -1631,6 +1641,34 @@ Config {
     "userknownhostsfile": "/home/me/.ssh/known_hosts /home/me/.ssh/known_hosts2",
 }
 "#
+        );
+    }
+
+    #[test]
+    fn test_user_known_hosts_token_expansion() {
+        // Verify %d/%h tokens and ~/ tilde paths expand in UserKnownHostsFile
+        let config = test_config(
+            r#"
+        Host example.com
+            UserKnownHostsFile %d/.ssh/%h_known_hosts
+            "#,
+        );
+        let opts = config.for_host("example.com");
+        assert_eq!(
+            opts.get("userknownhostsfile").map(String::as_str),
+            Some("/home/me/.ssh/example.com_known_hosts")
+        );
+
+        let config = test_config(
+            r#"
+        Host example.com
+            UserKnownHostsFile ~/.ssh/known_hosts_%h
+            "#,
+        );
+        let opts = config.for_host("example.com");
+        assert_eq!(
+            opts.get("userknownhostsfile").map(String::as_str),
+            Some("/home/me/.ssh/known_hosts_example.com")
         );
     }
 }
