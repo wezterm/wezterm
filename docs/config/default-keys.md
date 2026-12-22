@@ -19,8 +19,8 @@ in a form that you can copy and paste into your own configuration.
 | `CTRL+SHIFT`     | `v`   | `PasteFrom="Clipboard"`  |
 |      | `Copy`   | `CopyTo="Clipboard"`  |
 |      | `Paste`   | `PasteFrom="Clipboard"`  |
-| `CTRL`     | `Insert` | `CopyTo="PrimarySelection"` {{since('20210203-095643-70a364eb', inline=True)}} |
-| `SHIFT`     | `Insert` | `PasteFrom="PrimarySelection"` |
+| `CTRL`     | `Insert` | `CopyTo="PrimarySelection"` {{since('20210203-095643-70a364eb', inline=True)}} (not on macOS) |
+| `SHIFT`     | `Insert` | `PasteFrom="PrimarySelection"` (not on macOS) |
 | `SUPER`     | `m`      | `Hide`  |
 | `SUPER`     | `n`      | `SpawnWindow` |
 | `CTRL+SHIFT`     | `n`      | `SpawnWindow` |
@@ -33,7 +33,6 @@ in a form that you can copy and paste into your own configuration.
 | `CTRL`      | `0`      | `ResetFontSize` |
 | `SUPER`     | `t`      | `SpawnTab="CurrentPaneDomain"` |
 | `CTRL+SHIFT`     | `t`      | `SpawnTab="CurrentPaneDomain"` |
-| `SUPER+SHIFT` | `T`    | `SpawnTab="DefaultDomain"` |
 | `SUPER`     | `w`      | `CloseCurrentTab{confirm=true}` |
 | `SUPER`     | `1`      | `ActivateTab=0` |
 | `SUPER`     | `2`      | `ActivateTab=1` |
@@ -67,13 +66,14 @@ in a form that you can copy and paste into your own configuration.
 | `SUPER`          | `r`    | `ReloadConfiguration` |
 | `CTRL+SHIFT`     | `R`    | `ReloadConfiguration` |
 | `SUPER`          | `h`    | `HideApplication` (macOS only) |
+| `SUPER`          | `q`    | `QuitApplication` (macOS only) |
 | `SUPER`          | `k`    | `ClearScrollback="ScrollbackOnly"` |
 | `CTRL+SHIFT`     | `K`    | `ClearScrollback="ScrollbackOnly"` |
 | `CTRL+SHIFT`     | `L`    | `ShowDebugOverlay` {{since('20210814-124438-54e29167', inline=True)}}|
 | `CTRL+SHIFT`     | `P`    | `ActivateCommandPalette` {{since('20230320-124340-559cb7b0', inline=True)}}|
 | `CTRL+SHIFT`     | `U`    | `CharSelect` {{since('20220903-194523-3bb1ed61', inline=True)}}|
-| `SUPER`          | `f`    | `Search={CaseSensitiveString=""}` |
-| `CTRL+SHIFT`     | `F`    | `Search={CaseSensitiveString=""}` |
+| `SUPER`          | `f`    | `Search="CurrentSelectionOrEmptyString"` |
+| `CTRL+SHIFT`     | `F`    | `Search="CurrentSelectionOrEmptyString"` |
 | `CTRL+SHIFT`     | `X`    | `ActivateCopyMode` |
 | `CTRL+SHIFT`     | `Space`| `QuickSelect` {{since('20210502-130208-bff6815d', inline=True)}} |
 | `CTRL+SHIFT+ALT` | `"`    | `SplitVertical={domain="CurrentPaneDomain"}` |
