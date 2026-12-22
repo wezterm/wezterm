@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
+# Render docs/releases.json, the substitution table the docs use for download links.
+# Reads the stable and nightly release JSONs that ci/make-docs.sh caches in /tmp.
+
+from __future__ import annotations
+
 import json
-import sys
 import re
+import typing as ty
 
 CATEGORIZE = {
     r".centos(\d+)(:?\S+)?.rpm$": "centos\\1_rpm",
@@ -25,73 +30,100 @@ CATEGORIZE = {
 }
 
 
-def categorize(rel):
-    downloads = {}
+class RawAsset(ty.TypedDict):
+    """A release asset as returned by the GitHub releases API."""
 
-    tag_name = "wezterm-%s" % rel["tag_name"]
+    name: str
+    browser_download_url: str
+
+
+class RawRelease(ty.TypedDict):
+    """A release as returned by the GitHub releases API."""
+
+    tag_name: str
+    prerelease: bool
+    assets: list[RawAsset]
+
+
+class CategorizedAsset(ty.NamedTuple):
+    """One classified asset: its download url, filename, and archive directory name."""
+
+    url: str
+    name: str
+    dir_name: str
+
+
+class ReleaseInfoError(Exception):
+    """Raised when the cached release info cannot be turned into a substitution table."""
+
+
+def categorize(rel: RawRelease) -> dict[str, CategorizedAsset]:
+    """Map each asset to its CATEGORIZE key, expanded with the regex captures."""
+    downloads: dict[str, CategorizedAsset] = {}
+
+    dir_name = f"wezterm-{rel['tag_name']}"
     for asset in rel["assets"]:
         url = asset["browser_download_url"]
         name = asset["name"]
 
-        for k, v in CATEGORIZE.items():
-            matches = re.search(k, name)
+        for pattern, template in CATEGORIZE.items():
+            matches = re.search(pattern, name)
             if matches:
-                v = matches.expand(v)
-                downloads[v] = (url, name, tag_name)
+                kind = matches.expand(template)
+                downloads[kind] = CategorizedAsset(url=url, name=name, dir_name=dir_name)
 
     return downloads
 
 
-def pretty(o):
+def pretty_json(o: ty.Any) -> str:
+    """Render a value as sorted, indented JSON for error output."""
     return json.dumps(o, indent=4, sort_keys=True, separators=(",", ":"))
 
 
-def build_subst(subst, stable, categorized):
-    for kind, info in categorized.items():
-        if info is None:
-            continue
-        url, name, dir = info
-        kind = f"{kind}_{stable}"
-        subst[kind] = url
-        subst[f"{kind}_asset"] = name
-        subst[f"{kind}_dir"] = dir
+def build_subst(
+    subst: dict[str, str],
+    stable: str,
+    categorized: dict[str, CategorizedAsset],
+) -> None:
+    """Add the `<kind>_<stable>` url, asset name, and archive dir entries for every classified asset."""
+    for kind, asset in categorized.items():
+        asset_key = f"{kind}_{stable}"
+        subst[asset_key] = asset.url
+        subst[f"{asset_key}_asset"] = asset.name
+        subst[f"{asset_key}_dir"] = asset.dir_name
 
 
-def load_release_info():
+def load_release_info() -> None:
+    """Write the substitution table to docs/releases.json from the JSON cached in /tmp."""
     with open("/tmp/wezterm.releases.json") as f:
-        release_info = json.load(f)
+        release_info: list[RawRelease | str] = json.load(f)
 
     with open("/tmp/wezterm.nightly.json") as f:
-        nightly = json.load(f)
+        nightly: RawRelease = json.load(f)
 
-    latest = None
+    latest: RawRelease | None = None
     for rel in release_info:
-        if type(rel) is str:
-            print("Error", pretty(release_info))
-            raise Exception("Error obtaining release info")
+        # A GitHub error response decodes to an object, which iterates as its keys,
+        # so a bare string here means the payload was not a release list.
+        if isinstance(rel, str):
+            print("Error", pretty_json(release_info))
+            raise ReleaseInfoError("Error obtaining release info")
 
-        # print(pretty(rel))
         if rel["prerelease"]:
             continue
         latest = rel
         break
 
-    latest = categorize(latest)
-    nightly = categorize(nightly)
+    if latest is None:
+        raise ReleaseInfoError("no stable release found in the release info")
 
-    # print("latest: ", pretty(latest))
-    # print("nightly: ", pretty(nightly))
+    subst: dict[str, str] = {}
+    build_subst(subst, stable="stable", categorized=categorize(latest))
+    build_subst(subst, stable="nightly", categorized=categorize(nightly))
 
-    subst = {}
-    build_subst(subst, "stable", latest)
-    build_subst(subst, "nightly", nightly)
-
-    with open(f"docs/releases.json", "w") as output:
+    with open("docs/releases.json", "w") as output:
         json.dump(subst, output)
 
 
-def main():
+if __name__ == "__main__":
     load_release_info()
-
-
-main()

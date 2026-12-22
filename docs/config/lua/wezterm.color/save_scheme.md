@@ -42,9 +42,9 @@ Then:
 
 ```lua
 local wezterm = require 'wezterm'
-local colors, metadata = wezterm.color.load_base16_scheme("/tmp/cupcake.yaml")
+local colors, metadata = wezterm.color.load_base16_scheme '/tmp/cupcake.yaml'
 
-wezterm.color.save_scheme(colors, metadata, "/tmp/cupcacke.toml")
+wezterm.color.save_scheme(colors, metadata, '/tmp/cupcacke.toml')
 ```
 
 produces a TOML file with these contents:

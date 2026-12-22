@@ -22,6 +22,8 @@ The [bypass_mouse_reporting_modifiers](lua/config/bypass_mouse_reporting_modifie
 option allows you to specify an alternative set of modifiers to use for
 bypassing mouse reporting capture.
 
+See [Mouse Scrolling](mouse_scrolling.md) to tweak scrolling behavior.
+
 ## Default Mouse Assignments
 
 *Note: you can run `wezterm show-keys` to show the effective key and mouse assignments*.
