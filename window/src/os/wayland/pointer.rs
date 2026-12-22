@@ -46,6 +46,8 @@ impl PointerHandler for WaylandState {
                 *self.last_serial.borrow_mut() = serial;
                 pstate.serial = serial;
             }
+            let window_id = SurfaceUserData::try_from_wl(&evt.surface).map(|sud| sud.window_id);
+            pstate.update_left_press(window_id, &evt.kind);
             // Route each event to its own surface because keyboard focus
             // updates and subsurfaces overwrite the shared active surface ID.
             if let Some(pending) = self.surface_to_pending.get(&evt.surface.id()) {
@@ -81,8 +83,27 @@ impl PointerUserData {
 pub struct PointerState {
     active_surface_id: Option<ObjectId>,
     serial: u32,
+    pub(super) left_press: Option<(usize, u32)>,
     /// Active drag-and-drop session, if any.
     pub drag_and_drop_session: Option<DragAndDropSession>,
+}
+
+impl PointerState {
+    fn update_left_press(&mut self, window_id: Option<usize>, kind: &PointerEventKind) {
+        match kind {
+            PointerEventKind::Press {
+                button: 0x110,
+                serial,
+                ..
+            } => {
+                self.left_press = window_id.map(|id| (id, *serial));
+            }
+            PointerEventKind::Release { button: 0x110, .. } | PointerEventKind::Leave { .. } => {
+                self.left_press = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl PointerDataExt for PointerUserData {
@@ -96,6 +117,7 @@ pub(super) enum PendingMouseEvent {
     Button {
         button: MousePress,
         state: ButtonState,
+        serial: u32,
     },
     Leave,
 }
@@ -159,7 +181,8 @@ impl PendingMouse {
                 self.scroll.reset();
                 changed
             }
-            PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
+            PointerEventKind::Press { button, serial, .. }
+            | PointerEventKind::Release { button, serial, .. } => {
                 fn linux_button(b: u32) -> Option<MousePress> {
                     // See BTN_LEFT and friends in <linux/input-event-codes.h>
                     match b {
@@ -179,8 +202,11 @@ impl PendingMouse {
                     PointerEventKind::Release { .. } => ButtonState::Released,
                     _ => unreachable!(),
                 };
-                self.events
-                    .push(PendingMouseEvent::Button { button, state });
+                self.events.push(PendingMouseEvent::Button {
+                    button,
+                    state,
+                    serial: *serial,
+                });
                 changed
             }
             PointerEventKind::Axis {
@@ -256,6 +282,10 @@ impl PendingMouse {
     pub(super) fn in_window(pending: &Arc<Mutex<Self>>) -> bool {
         pending.lock().unwrap().in_window
     }
+
+    pub(super) fn window_id(pending: &Arc<Mutex<Self>>) -> usize {
+        pending.lock().unwrap().window_id
+    }
 }
 
 fn event_serial(event: &PointerEvent) -> Option<u32> {
@@ -269,6 +299,19 @@ fn event_serial(event: &PointerEvent) -> Option<u32> {
 }
 
 impl WaylandState {
+    pub(super) fn clear_pointer_state(&mut self) {
+        for pending in self.surface_to_pending.values() {
+            let mut pending = pending.lock().unwrap();
+            if pending.queue_kind(&PointerEventKind::Leave { serial: 0 }, (0.0, 0.0)) {
+                let window_id = pending.window_id;
+                WaylandConnection::with_window_inner(window_id, move |inner| {
+                    inner.dispatch_pending_mouse();
+                    Ok(())
+                });
+            }
+        }
+    }
+
     fn pointer_window_frame(&mut self, pointer: &WlPointer, events: &[PointerEvent]) {
         let windows = self.windows.borrow();
 
@@ -370,6 +413,7 @@ mod tests {
             vec![PendingMouseEvent::Button {
                 button: MousePress::Left,
                 state: ButtonState::Pressed,
+                serial: 6,
             }]
         );
         assert!(!batch.trailing_leave);
@@ -403,6 +447,7 @@ mod tests {
                 PendingMouseEvent::Button {
                     button: MousePress::Left,
                     state: ButtonState::Pressed,
+                    serial: 3,
                 },
                 PendingMouseEvent::Leave,
             ]
@@ -450,6 +495,7 @@ mod tests {
                 PendingMouseEvent::Button {
                     button: MousePress::Left,
                     state: ButtonState::Pressed,
+                    serial: 5,
                 },
                 PendingMouseEvent::Leave,
             ]
@@ -460,6 +506,7 @@ mod tests {
             vec![PendingMouseEvent::Button {
                 button: MousePress::Right,
                 state: ButtonState::Pressed,
+                serial: 10,
             }]
         );
         assert!(!batch.trailing_leave);
@@ -521,6 +568,7 @@ mod tests {
             vec![PendingMouseEvent::Button {
                 button: MousePress::Left,
                 state: ButtonState::Pressed,
+                serial: 3,
             }]
         );
         assert_ne!(batch.scroll.0, 0);
@@ -559,5 +607,82 @@ mod tests {
                 trailing_leave: false,
             }
         );
+    }
+
+    // Left press tracking records window and serial and clears on release, leave, or non-window.
+    #[test]
+    fn pointer_state_tracks_left_press() {
+        let mut state = PointerState::default();
+        assert_eq!(state.left_press, None);
+
+        state.update_left_press(
+            Some(1),
+            &PointerEventKind::Press {
+                time: 1,
+                button: 0x110,
+                serial: 10,
+            },
+        );
+        assert_eq!(state.left_press, Some((1, 10)));
+
+        state.update_left_press(
+            Some(1),
+            &PointerEventKind::Press {
+                time: 2,
+                button: 0x111,
+                serial: 11,
+            },
+        );
+        state.update_left_press(
+            Some(1),
+            &PointerEventKind::Release {
+                time: 3,
+                button: 0x111,
+                serial: 12,
+            },
+        );
+        state.update_left_press(Some(2), &PointerEventKind::Enter { serial: 13 });
+        state.update_left_press(Some(2), &PointerEventKind::Motion { time: 4 });
+        assert_eq!(state.left_press, Some((1, 10)));
+
+        state.update_left_press(
+            Some(1),
+            &PointerEventKind::Release {
+                time: 5,
+                button: 0x110,
+                serial: 14,
+            },
+        );
+        assert_eq!(state.left_press, None);
+
+        state.update_left_press(
+            Some(2),
+            &PointerEventKind::Press {
+                time: 6,
+                button: 0x110,
+                serial: 20,
+            },
+        );
+        assert_eq!(state.left_press, Some((2, 20)));
+        state.update_left_press(Some(2), &PointerEventKind::Leave { serial: 21 });
+        assert_eq!(state.left_press, None);
+
+        state.update_left_press(
+            Some(1),
+            &PointerEventKind::Press {
+                time: 7,
+                button: 0x110,
+                serial: 30,
+            },
+        );
+        state.update_left_press(
+            None,
+            &PointerEventKind::Press {
+                time: 8,
+                button: 0x110,
+                serial: 31,
+            },
+        );
+        assert_eq!(state.left_press, None);
     }
 }

@@ -1,7 +1,7 @@
 use smithay_client_toolkit::seat::pointer::ThemeSpec;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 
 use crate::wayland::keyboard::KeyboardData;
 use crate::wayland::pointer::PointerUserData;
@@ -74,7 +74,7 @@ impl SeatHandler for WaylandState {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _seat: WlSeat,
+        seat: WlSeat,
         capability: Capability,
     ) {
         match capability {
@@ -84,7 +84,15 @@ impl SeatHandler for WaylandState {
             }
             Capability::Pointer => {
                 log::trace!("Lost pointer capability");
-                self.pointer.take(); // ThemedPointer's drop implementation calls wl_pointer.release() already.
+                if self.pointer.as_ref().map_or(false, |p| {
+                    p.pointer()
+                        .data::<PointerUserData>()
+                        .map_or(true, |d| d.pdata.seat() == &seat)
+                }) {
+                    self.pointer.take(); // ThemedPointer's drop implementation calls wl_pointer.release() already.
+                                         // Pointer unplug may omit a final leave event.
+                    self.clear_pointer_state();
+                }
             }
             Capability::Touch => {
                 log::trace!("Lost touch capability");

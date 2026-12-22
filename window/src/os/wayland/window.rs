@@ -312,6 +312,7 @@ impl WaylandWindow {
             window_state: WindowState::default(),
             last_mouse_coords: Point::new(0, 0),
             mouse_buttons: MouseButtons::NONE,
+            dragging: false,
 
             modifiers: Modifiers::NONE,
             leds: KeyboardLedStatus::empty(),
@@ -435,6 +436,22 @@ impl WindowOps for WaylandWindow {
     fn set_inner_size(&self, width: usize, height: usize) {
         WaylandConnection::with_window_inner(self.0, move |inner| {
             inner.set_inner_size(width, height);
+            Ok(())
+        });
+    }
+
+    fn request_drag_move(&self) {
+        let Some(conn) = WaylandConnection::get() else {
+            return;
+        };
+        let Some((window_id, serial)) = conn.wayland().dispatched_left_press.get() else {
+            return;
+        };
+        if window_id != self.0 {
+            return;
+        }
+        WaylandConnection::with_window_inner(self.0, move |inner| {
+            inner.request_drag_move(window_id, serial);
             Ok(())
         });
     }
@@ -589,6 +606,7 @@ pub struct WaylandWindowInner {
     window_state: WindowState,
     last_mouse_coords: Point,
     mouse_buttons: MouseButtons,
+    dragging: bool,
     modifiers: Modifiers,
     leds: KeyboardLedStatus,
     pub(super) key_repeat: Option<(u32, Arc<Mutex<KeyRepeatState>>)>,
@@ -716,10 +734,11 @@ impl WaylandWindowInner {
     }
 
     pub(crate) fn dispatch_pending_mouse(&mut self) {
+        let window_id = PendingMouse::window_id(&self.pending_mouse);
         let batch = PendingMouse::take(&self.pending_mouse);
 
         for event in batch.before_move {
-            self.dispatch_pending_mouse_event(event);
+            self.dispatch_pending_mouse_event(window_id, event);
         }
 
         if let Some((x, y)) = batch.coords {
@@ -743,7 +762,7 @@ impl WaylandWindowInner {
         }
 
         for event in batch.after_move {
-            self.dispatch_pending_mouse_event(event);
+            self.dispatch_pending_mouse_event(window_id, event);
         }
 
         let (lines_delta, cols_delta) = batch.scroll;
@@ -777,30 +796,22 @@ impl WaylandWindowInner {
         }
 
         if batch.trailing_leave {
-            self.dispatch_pending_mouse_event(PendingMouseEvent::Leave);
+            self.dispatch_pending_mouse_event(window_id, PendingMouseEvent::Leave);
         }
     }
 
-    fn dispatch_pending_mouse_event(&mut self, event: PendingMouseEvent) {
-        match event {
-            PendingMouseEvent::Button { button, state } => {
-                let kind = match state {
-                    ButtonState::Pressed => MouseEventKind::Press(button),
-                    ButtonState::Released => MouseEventKind::Release(button),
-                    _ => return,
-                };
-                let button_mask = match button {
-                    MousePress::Left => MouseButtons::LEFT,
-                    MousePress::Right => MouseButtons::RIGHT,
-                    MousePress::Middle => MouseButtons::MIDDLE,
-                };
-
-                if state == ButtonState::Pressed {
-                    self.mouse_buttons |= button_mask;
-                } else {
-                    self.mouse_buttons -= button_mask;
-                }
-
+    fn dispatch_pending_mouse_event(&mut self, window_id: usize, event: PendingMouseEvent) {
+        let outcome = apply_pending_mouse_event(&mut self.mouse_buttons, &mut self.dragging, event);
+        if matches!(outcome, MouseEventOutcome::Ignore) {
+            return;
+        }
+        if let Some(conn) = WaylandConnection::get() {
+            let mut dispatched = conn.wayland().dispatched_left_press.get();
+            update_dispatched_left_press(&mut dispatched, window_id, event);
+            conn.wayland().dispatched_left_press.set(dispatched);
+        }
+        match outcome {
+            MouseEventOutcome::Button(kind) => {
                 let event = MouseEvent {
                     kind,
                     coords: self.last_mouse_coords,
@@ -813,13 +824,28 @@ impl WaylandWindowInner {
                 };
                 self.events.dispatch(WindowEvent::MouseEvent(event));
             }
-            PendingMouseEvent::Leave => {
-                // Compositor grabs send leave without a button release, so clear
-                // held buttons to keep motion tracking from staying stuck.
-                self.mouse_buttons = MouseButtons::NONE;
+            MouseEventOutcome::Leave {
+                synthetic_left_release,
+            } => {
+                if synthetic_left_release {
+                    // Clear GUI drag and capture state when the compositor takes
+                    // over a requested move, without emitting one for other grabs.
+                    let event = MouseEvent {
+                        kind: MouseEventKind::Release(MousePress::Left),
+                        coords: self.last_mouse_coords,
+                        screen_coords: ScreenPoint::new(
+                            self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                            self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                        ),
+                        mouse_buttons: self.mouse_buttons,
+                        modifiers: self.modifiers,
+                    };
+                    self.events.dispatch(WindowEvent::MouseEvent(event));
+                }
                 self.events.dispatch(WindowEvent::MouseLeave);
                 self.refresh_frame();
             }
+            MouseEventOutcome::Ignore => unreachable!(),
         }
     }
 
@@ -1152,6 +1178,9 @@ impl WaylandWindowInner {
         self.modifiers = Modifiers::NONE;
         mapper.update_modifier_state(0, 0, 0, 0);
         self.key_repeat.take();
+        if !focused {
+            self.dragging = false;
+        }
         self.events.dispatch(WindowEvent::FocusChanged(focused));
         self.text_cursor.take();
     }
@@ -1232,6 +1261,30 @@ impl WaylandWindowInner {
             }
             _ => {}
         }
+    }
+
+    fn request_drag_move(&mut self, window_id: usize, expected_serial: u32) {
+        if !self.mouse_buttons.contains(MouseButtons::LEFT) {
+            return;
+        }
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let conn = WaylandConnection::get().unwrap().wayland();
+        let state = conn.wayland_state.borrow();
+        let Some(pointer) = state.pointer.as_ref() else {
+            return;
+        };
+        let Some(pointer_data) = pointer.pointer().data::<PointerUserData>() else {
+            return;
+        };
+        // Verify the live pointer still holds the exact press that triggered
+        // this request so a queued task cannot hijack a newer click.
+        if pointer_data.state.lock().unwrap().left_press != Some((window_id, expected_serial)) {
+            return;
+        }
+        self.dragging = true;
+        window.move_(pointer_data.pdata.seat(), expected_serial);
     }
 
     pub(super) fn frame_action(&mut self, pointer: &WlPointer, serial: u32, action: FrameAction) {
@@ -1658,5 +1711,288 @@ impl HasWindowHandle for WaylandWindow {
         let inner = handle.borrow();
         let handle = inner.window_handle()?;
         unsafe { Ok(WindowHandle::borrow_raw(handle.as_raw())) }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MouseEventOutcome {
+    Button(MouseEventKind),
+    Leave { synthetic_left_release: bool },
+    Ignore,
+}
+
+fn apply_pending_mouse_event(
+    mouse_buttons: &mut MouseButtons,
+    dragging: &mut bool,
+    event: PendingMouseEvent,
+) -> MouseEventOutcome {
+    match event {
+        PendingMouseEvent::Button { button, state, .. } => {
+            let kind = match state {
+                ButtonState::Pressed => MouseEventKind::Press(button),
+                ButtonState::Released => MouseEventKind::Release(button),
+                _ => return MouseEventOutcome::Ignore,
+            };
+            let button_mask = match button {
+                MousePress::Left => MouseButtons::LEFT,
+                MousePress::Right => MouseButtons::RIGHT,
+                MousePress::Middle => MouseButtons::MIDDLE,
+            };
+
+            if state == ButtonState::Pressed {
+                *mouse_buttons |= button_mask;
+            } else {
+                *mouse_buttons -= button_mask;
+            }
+            if button == MousePress::Left {
+                *dragging = false;
+            }
+            MouseEventOutcome::Button(kind)
+        }
+        PendingMouseEvent::Leave => {
+            *mouse_buttons = MouseButtons::NONE;
+            MouseEventOutcome::Leave {
+                synthetic_left_release: std::mem::take(dragging),
+            }
+        }
+    }
+}
+
+fn update_dispatched_left_press(
+    current: &mut Option<(usize, u32)>,
+    window_id: usize,
+    event: PendingMouseEvent,
+) {
+    match event {
+        PendingMouseEvent::Button {
+            button: MousePress::Left,
+            state: ButtonState::Pressed,
+            serial,
+        } => {
+            *current = Some((window_id, serial));
+        }
+        PendingMouseEvent::Button {
+            button: MousePress::Left,
+            state: ButtonState::Released,
+            ..
+        }
+        | PendingMouseEvent::Leave => {
+            if current.map(|(id, _)| id) == Some(window_id) {
+                *current = None;
+            }
+        }
+        PendingMouseEvent::Button { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::ConfigHandle;
+    use smithay_client_toolkit::seat::pointer::PointerEventKind;
+
+    // Leaving while idle clears held buttons without synthesizing a left release.
+    #[test]
+    fn leave_while_idle_clears_buttons_without_synthetic_release() {
+        let mut buttons = MouseButtons::LEFT | MouseButtons::RIGHT;
+        let mut dragging = false;
+
+        let outcome =
+            apply_pending_mouse_event(&mut buttons, &mut dragging, PendingMouseEvent::Leave);
+        assert_eq!(
+            outcome,
+            MouseEventOutcome::Leave {
+                synthetic_left_release: false,
+            }
+        );
+        assert_eq!(buttons, MouseButtons::NONE);
+        assert!(!dragging);
+    }
+
+    // Leaving while dragging synthesizes a left release, and unrelated right clicks keep dragging set.
+    #[test]
+    fn leave_while_dragging_emits_synthetic_release_even_after_right_click() {
+        let mut buttons = MouseButtons::LEFT;
+        let mut dragging = true;
+
+        assert_eq!(
+            apply_pending_mouse_event(
+                &mut buttons,
+                &mut dragging,
+                PendingMouseEvent::Button {
+                    button: MousePress::Right,
+                    state: ButtonState::Pressed,
+                    serial: 1,
+                },
+            ),
+            MouseEventOutcome::Button(MouseEventKind::Press(MousePress::Right))
+        );
+        assert!(dragging);
+
+        assert_eq!(
+            apply_pending_mouse_event(
+                &mut buttons,
+                &mut dragging,
+                PendingMouseEvent::Button {
+                    button: MousePress::Right,
+                    state: ButtonState::Released,
+                    serial: 2,
+                },
+            ),
+            MouseEventOutcome::Button(MouseEventKind::Release(MousePress::Right))
+        );
+        assert!(dragging);
+
+        assert_eq!(
+            apply_pending_mouse_event(&mut buttons, &mut dragging, PendingMouseEvent::Leave),
+            MouseEventOutcome::Leave {
+                synthetic_left_release: true,
+            }
+        );
+        assert_eq!(buttons, MouseButtons::NONE);
+        assert!(!dragging);
+    }
+
+    // Releasing the left button before leave clears dragging and suppresses synthetic release.
+    #[test]
+    fn left_release_before_leave_suppresses_synthetic_release() {
+        let mut buttons = MouseButtons::LEFT;
+        let mut dragging = true;
+
+        assert_eq!(
+            apply_pending_mouse_event(
+                &mut buttons,
+                &mut dragging,
+                PendingMouseEvent::Button {
+                    button: MousePress::Left,
+                    state: ButtonState::Released,
+                    serial: 5,
+                },
+            ),
+            MouseEventOutcome::Button(MouseEventKind::Release(MousePress::Left))
+        );
+        assert!(!dragging);
+        assert_eq!(buttons, MouseButtons::NONE);
+
+        assert_eq!(
+            apply_pending_mouse_event(&mut buttons, &mut dragging, PendingMouseEvent::Leave),
+            MouseEventOutcome::Leave {
+                synthetic_left_release: false,
+            }
+        );
+    }
+
+    // Coalesced leave, enter, and motion while dragging places leave before coords and clears dragging.
+    #[test]
+    fn coalesced_leave_enter_motion_while_dragging_clears_before_motion() {
+        let pending = PendingMouse::create(1, ConfigHandle::default_config());
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Leave { serial: 2 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 3 }, (25.0, 35.0));
+            p.queue_kind(&PointerEventKind::Motion { time: 4 }, (25.0, 35.0));
+        }
+
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(batch.before_move, vec![PendingMouseEvent::Leave]);
+        assert_eq!(batch.coords, Some((25.0, 35.0)));
+
+        let mut buttons = MouseButtons::LEFT;
+        let mut dragging = true;
+        for event in batch.before_move {
+            assert_eq!(
+                apply_pending_mouse_event(&mut buttons, &mut dragging, event),
+                MouseEventOutcome::Leave {
+                    synthetic_left_release: true,
+                }
+            );
+        }
+        assert_eq!(buttons, MouseButtons::NONE);
+        assert!(!dragging);
+    }
+
+    // Dispatched left press updates track owning window and ignore other windows or right clicks.
+    #[test]
+    fn dispatched_left_press_updates_isolate_windows_and_buttons() {
+        let mut current = None;
+
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Pressed,
+                serial: 10,
+            },
+        );
+        assert_eq!(current, Some((1, 10)));
+
+        update_dispatched_left_press(&mut current, 2, PendingMouseEvent::Leave);
+        update_dispatched_left_press(
+            &mut current,
+            2,
+            PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Released,
+                serial: 11,
+            },
+        );
+        assert_eq!(current, Some((1, 10)));
+
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Right,
+                state: ButtonState::Pressed,
+                serial: 12,
+            },
+        );
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Right,
+                state: ButtonState::Released,
+                serial: 13,
+            },
+        );
+        assert_eq!(current, Some((1, 10)));
+
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Pressed,
+                serial: 20,
+            },
+        );
+        assert_eq!(current, Some((1, 20)));
+
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Released,
+                serial: 21,
+            },
+        );
+        assert_eq!(current, None);
+
+        update_dispatched_left_press(
+            &mut current,
+            1,
+            PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Pressed,
+                serial: 30,
+            },
+        );
+        assert_eq!(current, Some((1, 30)));
+        update_dispatched_left_press(&mut current, 1, PendingMouseEvent::Leave);
+        assert_eq!(current, None);
     }
 }

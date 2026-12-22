@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
@@ -25,6 +25,9 @@ pub struct WaylandConnection {
     pub(super) connection: WConnection,
     pub(super) event_queue: RefCell<EventQueue<WaylandState>>,
     pub(super) wayland_state: RefCell<WaylandState>,
+    // Snapshot of the most recently dispatched left press so drag requests can
+    // read it while window inner state is borrowed without matching a newer click.
+    pub(super) dispatched_left_press: Cell<Option<(usize, u32)>>,
 }
 
 impl WaylandConnection {
@@ -41,6 +44,7 @@ impl WaylandConnection {
             gl_connection: RefCell::new(None),
             event_queue: RefCell::new(event_queue),
             wayland_state: RefCell::new(wayland_state),
+            dispatched_left_press: Cell::new(None),
         };
 
         Ok(wayland_connection)
