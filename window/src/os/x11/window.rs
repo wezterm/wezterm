@@ -111,6 +111,7 @@ pub(crate) struct XWindowInner {
     current_mouse_event: Option<MouseEvent>,
     window_drag_position: Option<ScreenPoint>,
     dragging: bool,
+    left_button_pressed: bool,
     outstanding_configure_requests: usize,
     pending_finished_resizes: usize,
     scroll: ScrollAccumulator,
@@ -431,9 +432,17 @@ impl XWindowInner {
     ) -> anyhow::Result<()> {
         self.copy_and_paste.time = time;
 
+        if detail == 1 && !pressed {
+            self.left_button_pressed = false;
+        }
+
         if self.cancel_drag() {
             log::debug!("cancel drag due to button {detail} {state:?}");
             return Ok(());
+        }
+
+        if detail == 1 && pressed {
+            self.left_button_pressed = true;
         }
 
         let kind = match detail {
@@ -730,6 +739,11 @@ impl XWindowInner {
                     .process_key_release_event(key_release, &mut self.events);
             }
             Event::X(xcb::x::Event::MotionNotify(motion)) => {
+                // Ignore pointer motion while a move drag holds button 1 so
+                // queued events arriving before the WM grab do not cancel it.
+                if self.dragging && motion.state().contains(xcb::x::KeyButMask::BUTTON1) {
+                    return Ok(());
+                }
                 let event = MouseEvent {
                     kind: MouseEventKind::Move,
                     coords: Point::new(
@@ -849,11 +863,28 @@ impl XWindowInner {
             }
             Event::X(xcb::x::Event::FocusIn(e)) => {
                 if !matches!(e.detail(), xcb::x::NotifyDetail::Pointer) {
+                    // Regaining focus after an ungrab ends any prior WM move
+                    // so the next click is not swallowed.
+                    if !matches!(
+                        e.mode(),
+                        xcb::x::NotifyMode::Grab | xcb::x::NotifyMode::WhileGrabbed
+                    ) {
+                        self.dragging = false;
+                    }
                     self.focus_changed(true);
                 }
             }
             Event::X(xcb::x::Event::FocusOut(e)) => {
                 if !matches!(e.detail(), xcb::x::NotifyDetail::Pointer) {
+                    // Non-grab focus loss ends tracking, while grab focus loss
+                    // keeps suppressing client moves until the ungrab.
+                    self.left_button_pressed = false;
+                    if !matches!(
+                        e.mode(),
+                        xcb::x::NotifyMode::Grab | xcb::x::NotifyMode::WhileGrabbed
+                    ) {
+                        self.dragging = false;
+                    }
                     self.focus_changed(false);
                 }
             }
@@ -1514,6 +1545,7 @@ impl XWindow {
                 current_mouse_event: None,
                 window_drag_position: None,
                 dragging: false,
+                left_button_pressed: false,
                 outstanding_configure_requests: 0,
                 pending_finished_resizes: 0,
                 scroll: ScrollAccumulator::default(),
@@ -1774,6 +1806,11 @@ impl XWindowInner {
     }
 
     fn request_drag_move(&mut self) -> anyhow::Result<()> {
+        // Queued move requests must not fire if button 1 was already
+        // released or focus left before the task ran.
+        if !self.left_button_pressed {
+            return Ok(());
+        }
         let pos = self.window_drag_position.unwrap_or_default();
 
         let x_root = pos.x as u32;
