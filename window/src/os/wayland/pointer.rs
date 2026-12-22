@@ -91,11 +91,29 @@ impl PointerDataExt for PointerUserData {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingMouseEvent {
+    Button {
+        button: MousePress,
+        state: ButtonState,
+    },
+    Leave,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct PendingMouseBatch {
+    pub(super) before_move: Vec<PendingMouseEvent>,
+    pub(super) coords: Option<(f64, f64)>,
+    pub(super) after_move: Vec<PendingMouseEvent>,
+    pub(super) scroll: (i16, i16),
+    pub(super) trailing_leave: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingMouse {
     window_id: usize,
     surface_coords: Option<(f64, f64)>,
-    button: Vec<(MousePress, ButtonState)>,
+    events: Vec<PendingMouseEvent>,
     /// Scroll accumulated since the last dispatch.
     scroll: ScrollAccumulator,
     /// This window's configuration, used to scale scroll deltas.
@@ -107,7 +125,7 @@ impl PendingMouse {
     pub(super) fn create(window_id: usize, config: ConfigHandle) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             window_id,
-            button: vec![],
+            events: vec![],
             scroll: ScrollAccumulator::default(),
             surface_coords: None,
             config,
@@ -116,20 +134,28 @@ impl PendingMouse {
     }
 
     pub(super) fn queue(&mut self, evt: &PointerEvent) -> bool {
-        match evt.kind {
+        self.queue_kind(&evt.kind, evt.position)
+    }
+
+    pub(super) fn queue_kind(&mut self, kind: &PointerEventKind, position: (f64, f64)) -> bool {
+        match kind {
             PointerEventKind::Enter { .. } => {
                 self.in_window = true;
                 false
             }
             PointerEventKind::Leave { .. } => {
-                let changed = self.in_window;
                 self.surface_coords = None;
+                if !self.in_window {
+                    return false;
+                }
                 self.in_window = false;
+                let changed = self.events.is_empty();
+                self.events.push(PendingMouseEvent::Leave);
                 changed
             }
             PointerEventKind::Motion { .. } => {
                 let changed = self.surface_coords.is_none();
-                self.surface_coords.replace(evt.position);
+                self.surface_coords.replace(position);
                 self.scroll.reset();
                 changed
             }
@@ -143,17 +169,18 @@ impl PendingMouse {
                         _ => None,
                     }
                 }
-                let button = match linux_button(button) {
+                let button = match linux_button(*button) {
                     Some(button) => button,
                     None => return false,
                 };
-                let changed = self.button.is_empty();
-                let button_state = match evt.kind {
+                let changed = self.events.is_empty();
+                let state = match kind {
                     PointerEventKind::Press { .. } => ButtonState::Pressed,
                     PointerEventKind::Release { .. } => ButtonState::Released,
                     _ => unreachable!(),
                 };
-                self.button.push((button, button_state));
+                self.events
+                    .push(PendingMouseEvent::Button { button, state });
                 changed
             }
             PointerEventKind::Axis {
@@ -195,23 +222,35 @@ impl PendingMouse {
         }
     }
 
-    pub(super) fn next_button(pending: &Arc<Mutex<Self>>) -> Option<(MousePress, ButtonState)> {
-        let mut pending = pending.lock().unwrap();
-        if pending.button.is_empty() {
-            None
-        } else {
-            Some(pending.button.remove(0))
+    pub(super) fn take(pending: &Arc<Mutex<Self>>) -> PendingMouseBatch {
+        let (mut events, coords, scroll, in_window) = {
+            let mut pending = pending.lock().unwrap();
+            (
+                std::mem::take(&mut pending.events),
+                pending.surface_coords.take(),
+                pending.scroll.take(),
+                pending.in_window,
+            )
+        };
+        // Drain events through the last non-trailing leave before saved motion
+        // coordinates because leave clears earlier coordinates, while keeping a
+        // trailing leave after scroll and skipping empty redundant dispatches.
+        let trailing_leave = !in_window && matches!(events.last(), Some(PendingMouseEvent::Leave));
+        if trailing_leave {
+            events.pop();
         }
-    }
-
-    pub(super) fn coords(pending: &Arc<Mutex<Self>>) -> Option<(f64, f64)> {
-        pending.lock().unwrap().surface_coords.take()
-    }
-
-    /// Takes the whole scroll accumulated so far, retaining the fractional
-    /// part for the next call.
-    pub(super) fn take_scroll(pending: &Arc<Mutex<Self>>) -> (i16, i16) {
-        pending.lock().unwrap().scroll.take()
+        let split = events
+            .iter()
+            .rposition(|e| matches!(e, PendingMouseEvent::Leave))
+            .map_or(0, |i| i + 1);
+        let after_move = events.split_off(split);
+        PendingMouseBatch {
+            before_move: events,
+            coords,
+            after_move,
+            scroll,
+            trailing_leave,
+        }
     }
 
     pub(super) fn in_window(pending: &Arc<Mutex<Self>>) -> bool {
@@ -290,5 +329,235 @@ impl WaylandState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay_client_toolkit::seat::pointer::AxisScroll;
+
+    fn test_pending_mouse() -> Arc<Mutex<PendingMouse>> {
+        PendingMouse::create(1, ConfigHandle::default_config())
+    }
+
+    // Coalesced leave, enter, motion, and press splits leave before motion and press after.
+    #[test]
+    fn coalesced_leave_enter_motion_press_preserves_leave() {
+        let pending = test_pending_mouse();
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Leave { serial: 2 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 3 }, (10.0, 20.0));
+            p.queue_kind(&PointerEventKind::Motion { time: 4 }, (10.0, 20.0));
+            p.queue_kind(
+                &PointerEventKind::Press {
+                    time: 5,
+                    button: 0x110,
+                    serial: 6,
+                },
+                (10.0, 20.0),
+            );
+        }
+
+        assert!(PendingMouse::in_window(&pending));
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(batch.before_move, vec![PendingMouseEvent::Leave]);
+        assert_eq!(batch.coords, Some((10.0, 20.0)));
+        assert_eq!(
+            batch.after_move,
+            vec![PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Pressed,
+            }]
+        );
+        assert!(!batch.trailing_leave);
+    }
+
+    // A tail leave followed by re-entry and motion stays non-trailing while in_window is true.
+    #[test]
+    fn leave_at_tail_with_reentry_motion_is_not_trailing() {
+        let pending = test_pending_mouse();
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(
+                &PointerEventKind::Press {
+                    time: 2,
+                    button: 0x110,
+                    serial: 3,
+                },
+                (0.0, 0.0),
+            );
+            p.queue_kind(&PointerEventKind::Leave { serial: 4 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 5 }, (30.0, 40.0));
+            p.queue_kind(&PointerEventKind::Motion { time: 6 }, (30.0, 40.0));
+        }
+
+        assert!(PendingMouse::in_window(&pending));
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(
+            batch.before_move,
+            vec![
+                PendingMouseEvent::Button {
+                    button: MousePress::Left,
+                    state: ButtonState::Pressed,
+                },
+                PendingMouseEvent::Leave,
+            ]
+        );
+        assert_eq!(batch.coords, Some((30.0, 40.0)));
+        assert_eq!(batch.after_move, Vec::new());
+        assert!(!batch.trailing_leave);
+    }
+
+    // Multiple leaves in one batch split at the last leave before trailing events.
+    #[test]
+    fn multiple_leaves_split_at_last_leave() {
+        let pending = test_pending_mouse();
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Leave { serial: 2 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 3 }, (0.0, 0.0));
+            p.queue_kind(
+                &PointerEventKind::Press {
+                    time: 4,
+                    button: 0x110,
+                    serial: 5,
+                },
+                (0.0, 0.0),
+            );
+            p.queue_kind(&PointerEventKind::Leave { serial: 6 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 7 }, (30.0, 40.0));
+            p.queue_kind(&PointerEventKind::Motion { time: 8 }, (30.0, 40.0));
+            p.queue_kind(
+                &PointerEventKind::Press {
+                    time: 9,
+                    button: 0x111,
+                    serial: 10,
+                },
+                (30.0, 40.0),
+            );
+        }
+
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(
+            batch.before_move,
+            vec![
+                PendingMouseEvent::Leave,
+                PendingMouseEvent::Button {
+                    button: MousePress::Left,
+                    state: ButtonState::Pressed,
+                },
+                PendingMouseEvent::Leave,
+            ]
+        );
+        assert_eq!(batch.coords, Some((30.0, 40.0)));
+        assert_eq!(
+            batch.after_move,
+            vec![PendingMouseEvent::Button {
+                button: MousePress::Right,
+                state: ButtonState::Pressed,
+            }]
+        );
+        assert!(!batch.trailing_leave);
+    }
+
+    // Leaving clears previously queued motion coordinates across a re-enter without motion.
+    #[test]
+    fn leave_clears_prior_motion_coordinates() {
+        let pending = test_pending_mouse();
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Motion { time: 2 }, (12.0, 34.0));
+            p.queue_kind(&PointerEventKind::Leave { serial: 3 }, (0.0, 0.0));
+            p.queue_kind(&PointerEventKind::Enter { serial: 4 }, (56.0, 78.0));
+        }
+
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(batch.coords, None);
+        assert_eq!(batch.before_move, vec![PendingMouseEvent::Leave]);
+    }
+
+    // Press, scroll, and leave orders button and scroll before trailing leave and empties on take.
+    #[test]
+    fn press_scroll_leave_orders_trailing_leave_and_empties_second_take() {
+        let pending = test_pending_mouse();
+        {
+            let mut p = pending.lock().unwrap();
+            p.queue_kind(&PointerEventKind::Enter { serial: 1 }, (0.0, 0.0));
+            p.queue_kind(
+                &PointerEventKind::Press {
+                    time: 2,
+                    button: 0x110,
+                    serial: 3,
+                },
+                (0.0, 0.0),
+            );
+            p.queue_kind(
+                &PointerEventKind::Axis {
+                    time: 4,
+                    horizontal: AxisScroll::default(),
+                    vertical: AxisScroll {
+                        discrete: 1,
+                        ..AxisScroll::default()
+                    },
+                    source: None,
+                },
+                (0.0, 0.0),
+            );
+            p.queue_kind(&PointerEventKind::Leave { serial: 5 }, (0.0, 0.0));
+        }
+
+        assert!(!PendingMouse::in_window(&pending));
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(batch.before_move, Vec::new());
+        assert_eq!(batch.coords, None);
+        assert_eq!(
+            batch.after_move,
+            vec![PendingMouseEvent::Button {
+                button: MousePress::Left,
+                state: ButtonState::Pressed,
+            }]
+        );
+        assert_ne!(batch.scroll.0, 0);
+        assert!(batch.trailing_leave);
+
+        let second = PendingMouse::take(&pending);
+        assert_eq!(
+            second,
+            PendingMouseBatch {
+                before_move: vec![],
+                coords: None,
+                after_move: vec![],
+                scroll: (0, 0),
+                trailing_leave: false,
+            }
+        );
+    }
+
+    // Duplicate leave while already outside the window queues nothing and returns false.
+    #[test]
+    fn duplicate_leave_outside_window_is_ignored() {
+        let pending = test_pending_mouse();
+        let queued = pending
+            .lock()
+            .unwrap()
+            .queue_kind(&PointerEventKind::Leave { serial: 1 }, (0.0, 0.0));
+        assert!(!queued);
+        let batch = PendingMouse::take(&pending);
+        assert_eq!(
+            batch,
+            PendingMouseBatch {
+                before_move: vec![],
+                coords: None,
+                after_move: vec![],
+                scroll: (0, 0),
+                trailing_leave: false,
+            }
+        );
     }
 }

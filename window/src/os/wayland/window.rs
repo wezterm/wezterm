@@ -83,7 +83,7 @@ impl WaylandDimensions for Dimensions {
     }
 }
 
-use super::pointer::{PendingMouse, PointerUserData};
+use super::pointer::{PendingMouse, PendingMouseEvent, PointerUserData};
 use super::state::WaylandState;
 
 #[derive(Debug)]
@@ -716,9 +716,13 @@ impl WaylandWindowInner {
     }
 
     pub(crate) fn dispatch_pending_mouse(&mut self) {
-        let pending_mouse = Arc::clone(&self.pending_mouse);
+        let batch = PendingMouse::take(&self.pending_mouse);
 
-        if let Some((x, y)) = PendingMouse::coords(&pending_mouse) {
+        for event in batch.before_move {
+            self.dispatch_pending_mouse_event(event);
+        }
+
+        if let Some((x, y)) = batch.coords {
             let coords = Point::new(
                 self.surface_to_pixels(x as i32) as isize,
                 self.surface_to_pixels(y as i32) as isize,
@@ -738,37 +742,11 @@ impl WaylandWindowInner {
             self.refresh_frame();
         }
 
-        while let Some((button, state)) = PendingMouse::next_button(&pending_mouse) {
-            let button_mask = match button {
-                MousePress::Left => MouseButtons::LEFT,
-                MousePress::Right => MouseButtons::RIGHT,
-                MousePress::Middle => MouseButtons::MIDDLE,
-            };
-
-            if state == ButtonState::Pressed {
-                self.mouse_buttons |= button_mask;
-            } else {
-                self.mouse_buttons -= button_mask;
-            }
-
-            let event = MouseEvent {
-                kind: match state {
-                    ButtonState::Pressed => MouseEventKind::Press(button),
-                    ButtonState::Released => MouseEventKind::Release(button),
-                    _ => continue,
-                },
-                coords: self.last_mouse_coords,
-                screen_coords: ScreenPoint::new(
-                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                ),
-                mouse_buttons: self.mouse_buttons,
-                modifiers: self.modifiers,
-            };
-            self.events.dispatch(WindowEvent::MouseEvent(event));
+        for event in batch.after_move {
+            self.dispatch_pending_mouse_event(event);
         }
 
-        let (lines_delta, cols_delta) = PendingMouse::take_scroll(&pending_mouse);
+        let (lines_delta, cols_delta) = batch.scroll;
 
         if cols_delta != 0 {
             let event = MouseEvent {
@@ -798,9 +776,50 @@ impl WaylandWindowInner {
             self.events.dispatch(WindowEvent::MouseEvent(event));
         }
 
-        if !PendingMouse::in_window(&pending_mouse) {
-            self.events.dispatch(WindowEvent::MouseLeave);
-            self.refresh_frame();
+        if batch.trailing_leave {
+            self.dispatch_pending_mouse_event(PendingMouseEvent::Leave);
+        }
+    }
+
+    fn dispatch_pending_mouse_event(&mut self, event: PendingMouseEvent) {
+        match event {
+            PendingMouseEvent::Button { button, state } => {
+                let kind = match state {
+                    ButtonState::Pressed => MouseEventKind::Press(button),
+                    ButtonState::Released => MouseEventKind::Release(button),
+                    _ => return,
+                };
+                let button_mask = match button {
+                    MousePress::Left => MouseButtons::LEFT,
+                    MousePress::Right => MouseButtons::RIGHT,
+                    MousePress::Middle => MouseButtons::MIDDLE,
+                };
+
+                if state == ButtonState::Pressed {
+                    self.mouse_buttons |= button_mask;
+                } else {
+                    self.mouse_buttons -= button_mask;
+                }
+
+                let event = MouseEvent {
+                    kind,
+                    coords: self.last_mouse_coords,
+                    screen_coords: ScreenPoint::new(
+                        self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
+                        self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
+                    ),
+                    mouse_buttons: self.mouse_buttons,
+                    modifiers: self.modifiers,
+                };
+                self.events.dispatch(WindowEvent::MouseEvent(event));
+            }
+            PendingMouseEvent::Leave => {
+                // Compositor grabs send leave without a button release, so clear
+                // held buttons to keep motion tracking from staying stuck.
+                self.mouse_buttons = MouseButtons::NONE;
+                self.events.dispatch(WindowEvent::MouseLeave);
+                self.refresh_frame();
+            }
         }
     }
 
