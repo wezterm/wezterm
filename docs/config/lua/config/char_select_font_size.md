@@ -4,7 +4,7 @@ tags:
   - char_select
   - font
 ---
-# `char_select_font_size = 14.0`
+# `char_select_font_size = 18.0`
 
 {{since('20220903-194523-3bb1ed61')}}
 
