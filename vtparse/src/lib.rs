@@ -311,6 +311,8 @@ impl VTActor for CollectingVTActor {
 }
 
 const MAX_INTERMEDIATES: usize = 2;
+/// Maximum OSC parameters in `no_std` mode, and the stack fast-path threshold
+/// used when dispatching OSC parameters with `std` or `alloc`.
 const MAX_OSC: usize = 64;
 const MAX_PARAMS: usize = 256;
 
@@ -319,43 +321,121 @@ struct OscState {
     buffer: Vec<u8>,
     #[cfg(not(any(feature = "std", feature = "alloc")))]
     buffer: heapless::Vec<u8, { MAX_OSC * 16 }>,
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    param_indices: Vec<usize>,
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
     param_indices: [usize; MAX_OSC],
     num_params: usize,
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
     full: bool,
 }
 
 impl OscState {
+    fn new() -> Self {
+        Self {
+            buffer: Vec::new(),
+            #[cfg(any(feature = "std", feature = "alloc"))]
+            param_indices: Vec::new(),
+            #[cfg(not(any(feature = "std", feature = "alloc")))]
+            param_indices: [0usize; MAX_OSC],
+            num_params: 0,
+            #[cfg(not(any(feature = "std", feature = "alloc")))]
+            full: false,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buffer.clear();
+        self.num_params = 0;
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        {
+            self.buffer.shrink_to_fit();
+            self.param_indices.clear();
+            self.param_indices.shrink_to_fit();
+        }
+        #[cfg(not(any(feature = "std", feature = "alloc")))]
+        {
+            self.full = false;
+        }
+    }
+
     fn put(&mut self, param: char) {
         if param == ';' {
-            match self.num_params {
-                MAX_OSC => {
-                    self.full = true;
-                }
-                num => {
-                    self.param_indices[num.saturating_sub(1)] = self.buffer.len();
-                    self.num_params += 1;
-                }
-            }
-        } else if !self.full {
-            let mut buf = [0u8; 8];
-            let extend_result = self
-                .buffer
-                .extend_from_slice(param.encode_utf8(&mut buf).as_bytes());
-
-            #[cfg(all(not(feature = "std"), not(feature = "alloc")))]
+            #[cfg(any(feature = "std", feature = "alloc"))]
             {
-                if extend_result.is_err() {
-                    self.full = true;
-                    return;
+                if self.num_params > 0 {
+                    self.param_indices.push(self.buffer.len());
+                }
+                self.num_params += 1;
+            }
+            #[cfg(not(any(feature = "std", feature = "alloc")))]
+            {
+                match self.num_params {
+                    MAX_OSC => {
+                        self.full = true;
+                    }
+                    num => {
+                        self.param_indices[num.saturating_sub(1)] = self.buffer.len();
+                        self.num_params += 1;
+                    }
                 }
             }
+        } else {
+            #[cfg(not(any(feature = "std", feature = "alloc")))]
+            if self.full {
+                return;
+            }
 
-            let _ = extend_result;
+            let mut buf = [0u8; 8];
+            let bytes = param.encode_utf8(&mut buf).as_bytes();
+            #[cfg(any(feature = "std", feature = "alloc"))]
+            self.buffer.extend_from_slice(bytes);
+            #[cfg(not(any(feature = "std", feature = "alloc")))]
+            if self.buffer.extend_from_slice(bytes).is_err() {
+                self.full = true;
+                return;
+            }
 
             if self.num_params == 0 {
                 self.num_params = 1;
             }
         }
+    }
+
+    fn dispatch(&self, actor: &mut dyn VTActor) {
+        if self.num_params == 0 {
+            actor.osc_dispatch(&[]);
+            return;
+        }
+
+        let mut offset = 0usize;
+        let mut slice = self.buffer.as_slice();
+
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        if self.num_params > MAX_OSC {
+            let mut params = Vec::with_capacity(self.num_params);
+            for &idx in &self.param_indices {
+                let (a, b) = slice.split_at(idx - offset);
+                params.push(a);
+                slice = b;
+                offset = idx;
+            }
+            params.push(slice);
+            actor.osc_dispatch(&params);
+            return;
+        }
+
+        let mut params: [&[u8]; MAX_OSC] = [b""; MAX_OSC];
+        let limit = self.num_params.min(MAX_OSC);
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..limit - 1 {
+            let (a, b) = slice.split_at(self.param_indices[i] - offset);
+            params[i] = a;
+            slice = b;
+            offset = self.param_indices[i];
+        }
+        params[limit - 1] = slice;
+        actor.osc_dispatch(&params[0..limit]);
     }
 }
 
@@ -446,8 +526,6 @@ impl core::fmt::Display for CsiParam {
 impl VTParser {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let param_indices = [0usize; MAX_OSC];
-
         Self {
             state: State::Ground,
             utf8_return_state: State::Ground,
@@ -456,12 +534,7 @@ impl VTParser {
             num_intermediates: 0,
             ignored_excess_intermediates: false,
 
-            osc: OscState {
-                buffer: Vec::new(),
-                param_indices,
-                num_params: 0,
-                full: false,
-            },
+            osc: OscState::new(),
 
             params: [CsiParam::default(); MAX_PARAMS],
             num_params: 0,
@@ -529,8 +602,7 @@ impl VTParser {
             Action::Clear => {
                 self.num_intermediates = 0;
                 self.ignored_excess_intermediates = false;
-                self.osc.num_params = 0;
-                self.osc.full = false;
+                self.osc.clear();
                 self.num_params = 0;
                 self.params_full = false;
                 self.current_param.take();
@@ -538,8 +610,6 @@ impl VTParser {
                 {
                     self.apc_data.clear();
                     self.apc_data.shrink_to_fit();
-                    self.osc.buffer.clear();
-                    self.osc.buffer.shrink_to_fit();
                 }
             }
             Action::Collect => {
@@ -611,34 +681,10 @@ impl VTParser {
                 );
             }
             Action::Unhook => actor.dcs_unhook(),
-            Action::OscStart => {
-                self.osc.buffer.clear();
-                #[cfg(any(feature = "std", feature = "alloc"))]
-                self.osc.buffer.shrink_to_fit();
-                self.osc.num_params = 0;
-                self.osc.full = false;
-            }
+            Action::OscStart => self.osc.clear(),
             Action::OscPut => self.osc.put(param as char),
 
-            Action::OscEnd => {
-                if self.osc.num_params == 0 {
-                    actor.osc_dispatch(&[]);
-                } else {
-                    let mut params: [&[u8]; MAX_OSC] = [b""; MAX_OSC];
-                    let mut offset = 0usize;
-                    let mut slice = self.osc.buffer.as_slice();
-                    let limit = self.osc.num_params.min(MAX_OSC);
-                    #[allow(clippy::needless_range_loop)]
-                    for i in 0..limit - 1 {
-                        let (a, b) = slice.split_at(self.osc.param_indices[i] - offset);
-                        params[i] = a;
-                        slice = b;
-                        offset = self.osc.param_indices[i];
-                    }
-                    params[limit - 1] = slice;
-                    actor.osc_dispatch(&params[0..limit]);
-                }
-            }
+            Action::OscEnd => self.osc.dispatch(actor),
 
             Action::ApcStart => {
                 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -841,7 +887,9 @@ mod test {
     }
 
     #[test]
-    fn test_osc_too_many_params() {
+    fn test_osc_more_than_max_osc_params() {
+        // When built with `std` or `alloc`, OSC parameter counts above MAX_OSC
+        // are dynamically buffered rather than truncated.
         let fields = (0..MAX_OSC + 2)
             .into_iter()
             .map(|i| i.to_string())
@@ -852,9 +900,62 @@ mod test {
         match &actions[0] {
             VTAction::OscDispatch(parsed_fields) => {
                 let fields: Vec<_> = fields.into_iter().map(|s| s.as_bytes().to_vec()).collect();
-                assert_eq!(parsed_fields.as_slice(), &fields[0..MAX_OSC]);
+                assert_eq!(parsed_fields.as_slice(), fields.as_slice());
             }
             other => panic!("Expected OscDispatch but got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_osc_many_params_and_reuse() {
+        // An OSC 4 query for all 256 palette entries has 1 + 256 * 2 = 513
+        // semicolon-separated parameters, well above MAX_OSC (64).
+        let mut fields = vec!["4".to_string()];
+        for idx in 0..256 {
+            fields.push(idx.to_string());
+            fields.push("?".to_string());
+        }
+        let mut input = format!("\x1b]{}\x07", fields.join(";"));
+        // Follow up with a smaller OSC sequence, empty params, trailing/leading
+        // semicolons, and exact MAX_OSC boundary counts to ensure OscState
+        // resets cleanly after a large sequence.
+        input.push_str("\x1b]0;after\x07\x1b]4;;?\x07\x1b];lead\x07\x1b];;lead2\x07\x1b]4;\x07");
+
+        let actions = parse_as_vec(input.as_bytes());
+        assert_eq!(actions.len(), 6);
+
+        let expected_first: Vec<Vec<u8>> = fields.into_iter().map(|s| s.into_bytes()).collect();
+        assert_eq!(actions[0], VTAction::OscDispatch(expected_first));
+        assert_eq!(
+            actions[1],
+            VTAction::OscDispatch(vec![b"0".to_vec(), b"after".to_vec()])
+        );
+        assert_eq!(
+            actions[2],
+            VTAction::OscDispatch(vec![b"4".to_vec(), b"".to_vec(), b"?".to_vec()])
+        );
+        assert_eq!(actions[3], VTAction::OscDispatch(vec![b"lead".to_vec()]));
+        assert_eq!(
+            actions[4],
+            VTAction::OscDispatch(vec![b"".to_vec(), b"lead2".to_vec()])
+        );
+        assert_eq!(
+            actions[5],
+            VTAction::OscDispatch(vec![b"4".to_vec(), b"".to_vec()])
+        );
+
+        // Verify exact boundary counts around the stack fast-path threshold.
+        for count in [MAX_OSC - 1, MAX_OSC, MAX_OSC + 1] {
+            let boundary_fields: Vec<String> = (0..count).map(|i| i.to_string()).collect();
+            let seq = format!("\x1b]{}\x07", boundary_fields.join(";"));
+            let expected: Vec<Vec<u8>> = boundary_fields
+                .into_iter()
+                .map(|s| s.into_bytes())
+                .collect();
+            assert_eq!(
+                parse_as_vec(seq.as_bytes()),
+                vec![VTAction::OscDispatch(expected)]
+            );
         }
     }
 
