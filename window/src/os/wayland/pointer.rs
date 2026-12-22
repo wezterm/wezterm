@@ -29,18 +29,22 @@ impl PointerHandler for WaylandState {
         pointer: &WlPointer,
         events: &[PointerEvent],
     ) {
-        let mut pstate = pointer
-            .data::<PointerUserData>()
-            .unwrap()
-            .state
-            .lock()
-            .unwrap();
+        let pdata = pointer.data::<PointerUserData>().unwrap();
+        let mut pstate = pdata.state.lock().unwrap();
 
         for evt in events {
             if let PointerEventKind::Enter { .. } = &evt.kind {
                 let surface_id = evt.surface.id();
                 self.active_surface_id = RefCell::new(Some(surface_id.clone()));
                 pstate.active_surface_id = Some(surface_id);
+            }
+            if let PointerEventKind::Press { serial, .. } = &evt.kind {
+                if let Some(win) = SurfaceUserData::try_from_wl(&evt.surface)
+                    .and_then(|sud| self.window_by_id(sud.window_id))
+                {
+                    win.borrow_mut().last_press_serial =
+                        Some((pdata.pdata.seat().clone(), *serial));
+                }
             }
             if let Some(serial) = event_serial(&evt) {
                 *self.last_serial.borrow_mut() = serial;
