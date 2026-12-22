@@ -3156,7 +3156,7 @@ impl TermWindow {
                 )]);
             }
             OpenUri(link) => {
-                wezterm_open_url::open_url(link);
+                open_url_with_window(self.window.clone(), link.clone());
             }
             ActivateCommandPalette => {
                 let modal = crate::termwindow::palette::CommandPalette::new(self);
@@ -3187,6 +3187,7 @@ impl TermWindow {
                 pane: MuxPane,
                 link: String,
             ) -> anyhow::Result<()> {
+                let raw_window = window.window.clone();
                 let default_click = match lua {
                     Some(lua) => {
                         let args = lua.pack_multi((window, pane, link.clone()))?;
@@ -3201,7 +3202,7 @@ impl TermWindow {
                 };
                 if default_click {
                     log::info!("clicking {}", link);
-                    wezterm_open_url::open_url(&link);
+                    open_url_with_window(Some(raw_window), link);
                 }
                 Ok(())
             }
@@ -3635,4 +3636,25 @@ impl Drop for TermWindow {
             }
         }
     }
+}
+
+fn open_url_with_window(window: Option<Window>, url: String) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(window) = window {
+        promise::spawn::spawn(async move {
+            match window.request_activation_token().await {
+                Some(token) => wezterm_open_url::open_url_with_env(
+                    &url,
+                    &[("XDG_ACTIVATION_TOKEN", token.as_str())],
+                ),
+                None => wezterm_open_url::open_url(&url),
+            }
+        })
+        .detach();
+        return;
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = window;
+
+    wezterm_open_url::open_url(&url);
 }
