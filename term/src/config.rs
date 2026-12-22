@@ -2,6 +2,7 @@ use crate::color::ColorPalette;
 use downcast_rs::{impl_downcast, Downcast};
 use wezterm_bidi::ParagraphDirectionHint;
 use wezterm_cell::UnicodeVersion;
+use wezterm_dynamic::{FromDynamic, FromDynamicOptions, ToDynamic, Value};
 use wezterm_surface::{Line, SequenceNo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +128,68 @@ impl Default for NewlineCanon {
     }
 }
 
+/// How the alternate-screen emulation turns one scroll axis into arrow-key presses per scroll event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScrollEmulationAxisMode {
+    /// Repeat the primary screen's scroll amount.
+    #[default]
+    MatchPrimary,
+    /// Always generate this many presses; `Count(0)` disables the axis.
+    Count(u8),
+}
+
+impl FromDynamic for ScrollEmulationAxisMode {
+    fn from_dynamic(
+        value: &Value,
+        options: FromDynamicOptions,
+    ) -> Result<Self, wezterm_dynamic::Error> {
+        match value {
+            // An absent key is reported as a missing field, not a conversion error.
+            Value::Null => Err(wezterm_dynamic::Error::NoConversion {
+                source_type: "Null".to_string(),
+                dest_type: "ScrollEmulationAxisMode",
+            }),
+            Value::I64(_) | Value::U64(_) => Ok(Self::Count(u8::from_dynamic(value, options)?)),
+            Value::String(s) if s == "match-primary" => Ok(Self::MatchPrimary),
+            other => Err(wezterm_dynamic::Error::Message(format!(
+                "expected either a number or the string \"match-primary\", but got {}",
+                other.variant_name()
+            ))),
+        }
+    }
+}
+
+impl ToDynamic for ScrollEmulationAxisMode {
+    fn to_dynamic(&self) -> Value {
+        match self {
+            Self::MatchPrimary => "match-primary".to_dynamic(),
+            Self::Count(n) => n.to_dynamic(),
+        }
+    }
+}
+
+/// Per-axis override for how many arrow-key presses the alternate-screen emulation generates per scroll event.
+///
+/// Accepts either a table that sets both `vertical` and `horizontal`, or a single value applied to both axes.
+/// Each axis is a number, or the string `"match-primary"` to repeat the primary screen's scroll amount.
+#[derive(Debug, Clone, Copy, Default, FromDynamic, ToDynamic)]
+#[dynamic(fallback = "ScrollEmulationAxisMode")]
+pub struct ScrollEmulation {
+    /// Up/down scroll: a count, or `"match-primary"` to follow the primary screen's scroll amount.
+    pub vertical: ScrollEmulationAxisMode,
+    /// Left/right scroll: a count, or `"match-primary"` to follow the primary screen's scroll amount.
+    pub horizontal: ScrollEmulationAxisMode,
+}
+
+impl From<ScrollEmulationAxisMode> for ScrollEmulation {
+    fn from(mode: ScrollEmulationAxisMode) -> Self {
+        Self {
+            vertical: mode,
+            horizontal: mode,
+        }
+    }
+}
+
 /// TerminalConfiguration allows for the embedding application to pass configuration
 /// information to the Terminal.
 /// The configuration can be changed at runtime; provided that the implementation
@@ -164,8 +227,10 @@ pub trait TerminalConfiguration: Downcast + std::fmt::Debug + Send + Sync {
         NewlineCanon::default()
     }
 
-    fn alternate_buffer_wheel_scroll_speed(&self) -> u8 {
-        3
+    /// Overrides how many arrow-keys the alternate-screen emulation generates per scroll event.
+    /// An axis set to `ScrollEmulationAxisMode::MatchPrimary` repeats the primary screen's scroll amount for that axis.
+    fn alternate_buffer_scroll_emulation(&self) -> ScrollEmulation {
+        ScrollEmulation::default()
     }
 
     fn enq_answerback(&self) -> String {
@@ -239,5 +304,84 @@ pub struct BidiMode {
 impl BidiMode {
     pub fn apply_to_line(&self, line: &mut Line, seqno: SequenceNo) {
         line.set_bidi_info(self.enabled, self.hint, seqno);
+    }
+}
+
+#[cfg(test)]
+mod alternate_buffer_emulated_keys_test {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn obj(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+        Value::Object(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (Value::String(k.to_string()), v))
+                .collect::<BTreeMap<_, _>>()
+                .into(),
+        )
+    }
+
+    fn parse(value: Value) -> ScrollEmulation {
+        ScrollEmulation::from_dynamic(&value, Default::default()).unwrap()
+    }
+
+    #[test]
+    fn scalar_applies_to_both_axes() {
+        let keys = parse(Value::I64(3));
+        assert_eq!(keys.vertical, ScrollEmulationAxisMode::Count(3));
+        assert_eq!(keys.horizontal, ScrollEmulationAxisMode::Count(3));
+    }
+
+    #[test]
+    fn scalar_token_applies_to_both_axes() {
+        let keys = parse(Value::String("match-primary".to_string()));
+        assert_eq!(keys.vertical, ScrollEmulationAxisMode::MatchPrimary);
+        assert_eq!(keys.horizontal, ScrollEmulationAxisMode::MatchPrimary);
+    }
+
+    #[test]
+    fn table_sets_axes_independently() {
+        let keys = parse(obj([
+            ("vertical", Value::I64(2)),
+            ("horizontal", Value::I64(1)),
+        ]));
+        assert_eq!(keys.vertical, ScrollEmulationAxisMode::Count(2));
+        assert_eq!(keys.horizontal, ScrollEmulationAxisMode::Count(1));
+    }
+
+    #[test]
+    fn table_requires_both_axes() {
+        let value = obj([("horizontal", Value::I64(1))]);
+        assert!(ScrollEmulation::from_dynamic(&value, Default::default()).is_err());
+    }
+
+    #[test]
+    fn zero_disables_axis() {
+        let keys = parse(obj([
+            ("vertical", Value::I64(0)),
+            ("horizontal", Value::I64(1)),
+        ]));
+        assert_eq!(keys.vertical, ScrollEmulationAxisMode::Count(0));
+        assert_eq!(keys.horizontal, ScrollEmulationAxisMode::Count(1));
+    }
+
+    #[test]
+    fn named_token_means_match_primary() {
+        let keys = parse(obj([
+            ("vertical", Value::String("match-primary".to_string())),
+            ("horizontal", Value::I64(1)),
+        ]));
+        assert_eq!(keys.vertical, ScrollEmulationAxisMode::MatchPrimary);
+        assert_eq!(keys.horizontal, ScrollEmulationAxisMode::Count(1));
+    }
+
+    #[test]
+    fn unknown_token_rejected() {
+        let value = obj([
+            ("vertical", Value::String("nope".to_string())),
+            ("horizontal", Value::I64(1)),
+        ]);
+        assert!(ScrollEmulation::from_dynamic(&value, Default::default()).is_err());
     }
 }
