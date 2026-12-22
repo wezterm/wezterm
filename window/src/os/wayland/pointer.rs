@@ -46,10 +46,9 @@ impl PointerHandler for WaylandState {
                 *self.last_serial.borrow_mut() = serial;
                 pstate.serial = serial;
             }
-            if let Some(pending) = self
-                .surface_to_pending
-                .get(&self.active_surface_id.borrow().as_ref().unwrap())
-            {
+            // Route each event to its own surface because keyboard focus
+            // updates and subsurfaces overwrite the shared active surface ID.
+            if let Some(pending) = self.surface_to_pending.get(&evt.surface.id()) {
                 let mut pending = pending.lock().unwrap();
                 if pending.queue(evt) {
                     WaylandConnection::with_window_inner(pending.window_id, move |inner| {
