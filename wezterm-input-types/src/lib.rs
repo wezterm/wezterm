@@ -1657,8 +1657,17 @@ impl KeyEvent {
     pub fn encode_win32_input_mode(&self) -> Option<String> {
         let phys = self.raw.as_ref()?;
 
-        let vkey = phys.raw_code;
-        let scan_code = phys.scan_code;
+        // Virtual key codes only go up to 255, and applications such as
+        // PowerShell refuse values above that. Text committed by an IME can be
+        // delivered with the code point of the character in raw_code. That
+        // isn't a key, so describe it the way that Windows does for text that
+        // wasn't typed on a keyboard: as VK_PACKET, with no scan code.
+        const VK_PACKET: u32 = 0xe7;
+        let (vkey, scan_code) = if phys.raw_code > 0xff {
+            (VK_PACKET, 0)
+        } else {
+            (phys.raw_code, phys.scan_code)
+        };
         // <https://docs.microsoft.com/en-us/windows/console/key-event-record-str>
         // defines the dwControlKeyState values
         let mut control_key_state = 0;
@@ -3279,6 +3288,48 @@ mod test {
             }
             .encode_kitty(flags),
             "\x1b[27;1:3u".to_string()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encode_win32_input_mode_ime_text() {
+        fn key_event(raw_code: u32, scan_code: u32) -> KeyEvent {
+            KeyEvent {
+                key: KeyCode::Char('\u{554a}'),
+                modifiers: Modifiers::NONE,
+                leds: KeyboardLedStatus::empty(),
+                repeat_count: 1,
+                key_is_down: true,
+                raw: Some(RawKeyEvent {
+                    key: KeyCode::RawCode(raw_code),
+                    modifiers: Modifiers::NONE,
+                    leds: KeyboardLedStatus::empty(),
+                    phys_code: None,
+                    raw_code,
+                    scan_code,
+                    repeat_count: 1,
+                    key_is_down: true,
+                    handled: Handled::new(),
+                }),
+                win32_uni_char: None,
+            }
+        }
+
+        // A character committed by an IME carries its code point in raw_code,
+        // which is not a virtual key code and is too large for one
+        assert_eq!(
+            key_event(0x554a, 0).encode_win32_input_mode().as_deref(),
+            Some("\x1b[231;0;21834;1;0;1_")
+        );
+        // A real virtual key is sent as it is
+        assert_eq!(
+            key_event(0x41, 30).encode_win32_input_mode().as_deref(),
+            Some("\x1b[65;30;21834;1;0;1_")
+        );
+        assert_eq!(
+            key_event(0xff, 0).encode_win32_input_mode().as_deref(),
+            Some("\x1b[255;0;21834;1;0;1_")
         );
     }
 }
