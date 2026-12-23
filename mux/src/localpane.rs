@@ -250,9 +250,28 @@ impl Pane for LocalPane {
         );
         match &mut *proc {
             ProcessState::Running {
-                signaller, killed, ..
+                #[cfg(unix)]
+                pid,
+                signaller,
+                killed,
+                ..
             } => {
                 let _ = signaller.kill();
+
+                // SIGHUP to the child alone is not always enough: `su`
+                // blocks it, and the shell it started is left running.
+                // Also signal the foreground process group, as the
+                // kernel does when a terminal hangs up.
+                #[cfg(unix)]
+                if let Some(pgrp) = self.pty.lock().process_group_leader() {
+                    // Not the child's own group: it has just been signalled
+                    if pgrp > 1 && Some(pgrp as u32) != *pid {
+                        unsafe {
+                            libc::killpg(pgrp, libc::SIGHUP);
+                        }
+                    }
+                }
+
                 *killed = true;
             }
             ProcessState::DeadPendingClose { killed } => {

@@ -61,6 +61,8 @@ fn main() {
         std::io::stdin().read_line(&mut input).unwrap();
 
         if input.trim() == "exit" {
+            // Forward it: bash only quits once it reads the command
+            tx.send(input).unwrap();
             break;
         }
 

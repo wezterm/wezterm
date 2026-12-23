@@ -39,11 +39,10 @@ fn main() {
 
     {
         // Obtain the writer.
-        // When the writer is dropped, EOF will be sent to
-        // the program that was spawned.
-        // It is important to take the writer even if you don't
-        // send anything to its stdin so that EOF can be
-        // generated, otherwise you risk deadlocking yourself.
+        // Dropping it does not tell the spawned program that its
+        // input has ended. A program that reads stdin until EOF
+        // has to be sent the EOF character (ctrl-D on unix) on an
+        // empty line, or you risk deadlocking yourself.
         let mut writer = pair.master.take_writer().unwrap();
 
         if cfg!(target_os = "macos") {
