@@ -17,6 +17,7 @@ pub use wezterm_input_types::Modifiers;
 pub const CSI: &str = "\x1b[";
 pub const SS3: &str = "\x1bO";
 
+#[cfg_attr(feature = "use_serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyboardEncoding {
     Xterm,

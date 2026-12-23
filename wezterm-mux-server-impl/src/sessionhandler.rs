@@ -43,6 +43,7 @@ pub(crate) struct PerPane {
     dimensions: RenderableDimensions,
     mouse_grabbed: bool,
     alt_screen_active: bool,
+    keyboard_encoding: Option<termwiz::input::KeyboardEncoding>,
     sent_initial_palette: bool,
     seqno: SequenceNo,
     config_generation: usize,
@@ -63,6 +64,11 @@ impl PerPane {
 
         let alt_screen_active = pane.is_alt_screen_active();
         if alt_screen_active != self.alt_screen_active {
+            changed = true;
+        }
+
+        let keyboard_encoding = pane.get_keyboard_encoding();
+        if Some(keyboard_encoding) != self.keyboard_encoding {
             changed = true;
         }
 
@@ -133,6 +139,7 @@ impl PerPane {
         self.dimensions = dims;
         self.mouse_grabbed = mouse_grabbed;
         self.alt_screen_active = alt_screen_active;
+        self.keyboard_encoding = Some(keyboard_encoding);
 
         let bonus_lines = bonus_lines.into();
         Some(GetPaneRenderChangesResponse {
@@ -147,6 +154,7 @@ impl PerPane {
             working_dir: working_dir.map(Into::into),
             input_serial: force_with_input_serial,
             seqno: self.seqno,
+            keyboard_encoding,
         })
     }
 }
