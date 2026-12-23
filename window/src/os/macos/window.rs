@@ -890,11 +890,13 @@ impl WindowOps for Window {
             && !native_full_screen
             && !config.macos_fullscreen_extend_behind_notch
         {
-            let main_screen = unsafe { NSScreen::mainScreen(nil) };
-            let has_safe_area_insets = from_yes_no(unsafe {
-                msg_send![main_screen, respondsToSelector: sel!(safeAreaInsets)]
-            });
+            let screen = unsafe { NSWindow::screen(self.ns_window) };
+            let has_safe_area_insets = !screen.is_null()
+                && from_yes_no(unsafe {
+                    msg_send![screen, respondsToSelector: sel!(safeAreaInsets)]
+                });
             if has_safe_area_insets {
+                #[repr(C)]
                 #[derive(Debug)]
                 struct NSEdgeInsets {
                     top: CGFloat,
@@ -902,21 +904,17 @@ impl WindowOps for Window {
                     bottom: CGFloat,
                     right: CGFloat,
                 }
-                let insets: NSEdgeInsets = unsafe { msg_send![main_screen, safeAreaInsets] };
+                let insets: NSEdgeInsets = unsafe { msg_send![screen, safeAreaInsets] };
                 log::trace!("{:?}", insets);
 
-                let scale = unsafe {
-                    let frame = NSScreen::frame(main_screen);
-                    let backing_frame = NSScreen::convertRectToBacking_(main_screen, frame);
-                    backing_frame.size.height / frame.size.height
-                };
+                let scale = unsafe { NSScreen::backingScaleFactor(screen) };
+                let pixels = |points: CGFloat| ULength::new((points * scale).ceil() as usize);
 
-                let top = (insets.top.ceil() * scale) as usize;
                 Some(Border {
-                    top: ULength::new(top),
-                    left: ULength::new(insets.left.ceil() as usize),
-                    right: ULength::new(insets.right.ceil() as usize),
-                    bottom: ULength::new(insets.bottom.ceil() as usize),
+                    top: pixels(insets.top),
+                    left: pixels(insets.left),
+                    right: pixels(insets.right),
+                    bottom: pixels(insets.bottom),
                     color: crate::color::LinearRgba::with_components(0., 0., 0., 1.),
                 })
             } else {
@@ -1107,15 +1105,22 @@ impl WindowInner {
                 },
                 None => unsafe {
                     // Go full screen
+                    let screen = self.window.screen();
+                    let screen = if screen.is_null() {
+                        NSScreen::mainScreen(nil)
+                    } else {
+                        screen
+                    };
+                    if screen.is_null() {
+                        return;
+                    }
+                    let screen_rect = NSScreen::frame(screen);
                     let saved_rect = NSWindow::frame(*self.window);
                     window_view
                         .inner
                         .borrow_mut()
                         .fullscreen
                         .replace(saved_rect);
-
-                    let main_screen = NSScreen::mainScreen(nil);
-                    let screen_rect = NSScreen::frame(main_screen);
 
                     self.window.orderOut_(nil);
                     self.window
@@ -2295,7 +2300,10 @@ impl WindowView {
             unsafe {
                 let current_options: NSApplicationPresentationOptions =
                     msg_send![current_app, presentationOptions];
-                if current_options != target_options {
+                let in_native_full_screen = current_options.contains(
+                    NSApplicationPresentationOptions::NSApplicationPresentationFullScreen,
+                );
+                if !in_native_full_screen && current_options != target_options {
                     current_app.setPresentationOptions_(target_options);
                 }
             }
