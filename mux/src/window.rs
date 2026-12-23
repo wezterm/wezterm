@@ -164,6 +164,9 @@ impl Window {
     pub fn remove_tab_id(&mut self, id: TabId) {
         let active = self.get_active_tab().map(Arc::clone);
         if let Some(idx) = self.get_tab_idx_for_id(id) {
+            // Removing a tab can also change the active tab without changing the
+            // active index, so listeners must be notified independently of that.
+            self.invalidate();
             self.do_remove_tab_idx(idx, active);
         }
     }
@@ -291,5 +294,58 @@ impl Window {
         if invalidated {
             self.invalidate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MuxNotification;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct MuxGuard;
+
+    impl Drop for MuxGuard {
+        fn drop(&mut self) {
+            Mux::shutdown();
+        }
+    }
+
+    #[test]
+    fn removing_active_tab_by_id_invalidates_window() {
+        let mux = Arc::new(Mux::new(None));
+        Mux::set_mux(&mux);
+        let _guard = MuxGuard;
+
+        let size = wezterm_term::TerminalSize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 600,
+            dpi: 96,
+        };
+        let mut window = Window::new(Some("test".to_string()), None);
+        let first_tab = Arc::new(Tab::new(&size));
+        let second_tab = Arc::new(Tab::new(&size));
+        window.push_tab(&first_tab);
+        window.push_tab(&second_tab);
+        window.remember_and_set_active_tab_idx(1);
+
+        let invalidated = Arc::new(AtomicBool::new(false));
+        let invalidated_for_subscriber = Arc::clone(&invalidated);
+        let window_id = window.window_id();
+        mux.subscribe(move |notif| {
+            if matches!(
+                notif,
+                MuxNotification::WindowInvalidated(id) if id == window_id
+            ) {
+                invalidated_for_subscriber.store(true, Ordering::Relaxed);
+            }
+            true
+        });
+
+        window.remove_tab_id(second_tab.tab_id());
+
+        assert!(invalidated.load(Ordering::Relaxed));
     }
 }
