@@ -178,9 +178,16 @@ impl SessionInner {
             }
         }
         sess.set_option(libssh_rs::SshOption::Hostname(hostname.clone()))?;
-        sess.set_option(libssh_rs::SshOption::User(Some(user)))?;
+        sess.set_option(libssh_rs::SshOption::User(Some(user.clone())))?;
         sess.set_option(libssh_rs::SshOption::Port(port))?;
         sess.options_parse_config(None)?; // FIXME: overridden config path?
+
+        // Re-apply resolved target values because libssh overwrites host,
+        // username, and port if a matching ssh_config stanza sets them.
+        // User must follow Hostname because SSH_OPTIONS_HOST can set username.
+        sess.set_option(libssh_rs::SshOption::Hostname(hostname.clone()))?;
+        sess.set_option(libssh_rs::SshOption::User(Some(user)))?;
+        sess.set_option(libssh_rs::SshOption::Port(port))?;
         if let Some(agent) = self.config.get("identityagent") {
             sess.set_option(libssh_rs::SshOption::IdentityAgent(Some(agent.clone())))?;
         }
@@ -191,9 +198,21 @@ impl SessionInner {
         }
         if let Some(kh) = self.config.get("userknownhostsfile") {
             for file in kh.split_whitespace() {
-                sess.set_option(libssh_rs::SshOption::KnownHosts(Some(file.to_string())))?;
+                // libssh runs ssh_path_expand_escape on knownhosts during connect().
+                sess.set_option(libssh_rs::SshOption::KnownHosts(Some(
+                    file.replace('%', "%%"),
+                )))?;
                 break;
             }
+        }
+        if let Some(file) = self
+            .config
+            .get("globalknownhostsfile")
+            .and_then(|gkh| gkh.split_whitespace().next())
+        {
+            sess.set_option(libssh_rs::SshOption::GlobalKnownHosts(Some(
+                libssh_global_known_hosts_path(file),
+            )))?;
         }
         if let Some(types) = self.config.get("pubkeyacceptedtypes") {
             sess.set_option(libssh_rs::SshOption::PublicKeyAcceptedTypes(
@@ -1138,5 +1157,46 @@ impl Drop for KillOnDropChild {
         if let Err(err) = self.0.wait() {
             log::error!("Error waiting for ProxyCommand to finish: {}", err);
         }
+    }
+}
+
+#[cfg(feature = "libssh-rs")]
+fn libssh_global_known_hosts_path(file: &str) -> String {
+    if file.eq_ignore_ascii_case("none") {
+        // Passing None resets libssh to its default global known_hosts file,
+        // and passing "none" opens ./none in the current working directory.
+        // libssh skips non-regular files in ssh_strict_fopen.
+        if cfg!(windows) {
+            "NUL".to_string()
+        } else {
+            "/dev/null".to_string()
+        }
+    } else {
+        // libssh runs ssh_path_expand_escape on global_knownhosts in connect().
+        file.replace('%', "%%")
+    }
+}
+
+#[cfg(all(test, feature = "libssh-rs"))]
+mod test {
+    use super::libssh_global_known_hosts_path;
+
+    #[test]
+    fn test_libssh_global_known_hosts_path() {
+        let expected_none = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        assert_eq!(libssh_global_known_hosts_path("none"), expected_none);
+        assert_eq!(libssh_global_known_hosts_path("NONE"), expected_none);
+        assert_eq!(
+            libssh_global_known_hosts_path("/etc/ssh/ssh_known_hosts"),
+            "/etc/ssh/ssh_known_hosts"
+        );
+        assert_eq!(
+            libssh_global_known_hosts_path("/etc/ssh/100%_known_hosts"),
+            "/etc/ssh/100%%_known_hosts"
+        );
+        assert_eq!(
+            libssh_global_known_hosts_path("/etc/ssh/%h_known_hosts"),
+            "/etc/ssh/%%h_known_hosts"
+        );
     }
 }
