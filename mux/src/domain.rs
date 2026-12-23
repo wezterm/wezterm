@@ -267,6 +267,8 @@ impl LocalDomain {
             .is_some()
     }
 
+    /// Whether this domain talks to a serial port rather than running
+    /// programs in a local pty.
     fn is_serial(&self) -> bool {
         let pty_system = self.pty_system.lock();
         let pty_system: &dyn PtySystem = &**pty_system;
