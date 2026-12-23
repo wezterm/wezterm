@@ -31,10 +31,12 @@ jobs:
         uses: actions/checkout@v5
         with:
           submodules: "recursive"
+
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@stable
         with:
           target: "x86_64-pc-windows-msvc"
+
       # sccache is pinned to v0.16.0 on Windows. sccache 0.17 and later expand
       # cargo's rustc argfile and then spawn rustc with the full command line,
       # which is over the Windows limit when building `mux` and fails with
@@ -45,6 +47,7 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.9
         with:
           version: "v0.16.0"
+
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -53,43 +56,52 @@ jobs:
             vendor
             .cargo/config
           key: "cargo-deps-${{ hashFiles('**/Cargo.lock') }}"
+
       - name: "Vendor dependencies"
         if: steps.cache-cargo-vendor.outputs.cache-hit != 'true'
         shell: bash
         run: "cargo vendor --locked --versioned-dirs >> .cargo/config"
+
       - name: "Build wezterm (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build -p wezterm --release
+
       - name: "Build wezterm-gui (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build -p wezterm-gui --release
+
       - name: "Build wezterm-mux-server (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build -p wezterm-mux-server --release
+
       - name: "Build strip-ansi-escapes (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build -p strip-ansi-escapes --release
+
       - name: "Install cargo-nextest from Cargo"
         uses: baptiste0928/cargo-install@v3
         with:
           crate: "cargo-nextest"
           cache-key: "windows"
+
       - name: "Test"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo nextest run --all --no-fail-fast
+
       - name: "Package"
         shell: bash
         run: "bash ci/deploy.sh"
+
       - name: "Upload artifact"
         uses: actions/upload-artifact@v7
         with:

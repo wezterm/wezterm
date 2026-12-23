@@ -83,7 +83,7 @@ return {
           overrides.window_background_opacity = nil
         end
         window:set_config_overrides(overrides)
-      end)
+      end),
     },
   },
 }
