@@ -88,6 +88,12 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* Kitty graphics protocol: support for [Unicode
+  placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders):
+  virtual placements (`U=1`) and `U+10EEEE` placeholder cells. Programs that
+  position images through the text grid (eg: `textual-image`, `ratatui-image`)
+  now display them in the right place instead of at the cursor position, and
+  the placeholder character is no longer passed through to font rendering.
 * Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
   and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
   Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.
