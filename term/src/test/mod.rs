@@ -1394,3 +1394,40 @@ fn test_hyperlinks() {
         Compare::TEXT | Compare::ATTRS,
     );
 }
+
+#[derive(Default)]
+struct RecordingAlertHandler {
+    alerts: Arc<Mutex<Vec<Alert>>>,
+}
+
+impl AlertHandler for RecordingAlertHandler {
+    fn alert(&mut self, alert: Alert) {
+        self.alerts.lock().unwrap().push(alert);
+    }
+}
+
+/// Verifies that a full reset (RIS) reports Progress::None to the alert handler
+/// when progress was active.
+#[test]
+fn progress_cleared_on_full_reset() {
+    let mut term = TestTerm::new(5, 10, 0);
+    let alerts = Arc::new(Mutex::new(vec![]));
+    term.term
+        .set_notification_handler(Box::new(RecordingAlertHandler {
+            alerts: Arc::clone(&alerts),
+        }));
+
+    // OSC 9;4;1;50: report 50% progress.
+    term.print("\x1b]9;4;1;50\x1b\\");
+    assert_eq!(term.term.get_progress(), Progress::Percentage(50));
+
+    // RIS (ESC c).
+    term.print("\x1bc");
+    assert_eq!(term.term.get_progress(), Progress::None);
+
+    let alerts = alerts.lock().unwrap();
+    assert!(
+        alerts.contains(&Alert::Progress(Progress::None)),
+        "reset should report cleared progress, got {alerts:?}"
+    );
+}
