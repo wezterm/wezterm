@@ -299,7 +299,11 @@ mod test {
             format_time(&time, "%a %b %-d %H:%M %Z").unwrap(),
             "Tue Nov 5 06:04 UTC"
         );
+    }
 
+    #[test]
+    fn strftime_invalid_format() {
+        let time = Utc.with_ymd_and_hms(2024, 11, 5, 6, 4, 40).unwrap();
         for format in ["%EZ", "%H:%M %EZ", "%"] {
             let err = format_time(&time, format).unwrap_err().to_string();
             assert!(err.contains("invalid strftime format"), "{format}: {err}");
