@@ -6938,6 +6938,7 @@ dependencies = [
  "log",
  "ordered-float 4.6.0",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.20",
  "wezterm-blob-leases",

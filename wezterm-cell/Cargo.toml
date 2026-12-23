@@ -28,4 +28,5 @@ use_serde = ["dep:serde", "wezterm-color-types/use_serde"]
 use_image = ["dep:image", "dep:wezterm-blob-leases", "dep:log", "dep:ordered-float", "dep:sha2", "dep:thiserror"]
 
 [dev-dependencies]
+serde_json.workspace = true
 
