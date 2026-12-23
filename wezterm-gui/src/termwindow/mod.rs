@@ -3318,7 +3318,7 @@ impl TermWindow {
                             rows: dims.viewport_rows,
                             dpi: self.terminal_size.dpi,
                             // Don't derive the cell size from terminal_size: it has
-                            // no rows or cols while the window is minimized
+                            // no rows or cols if the window is too small for them
                             pixel_height: self.render_metrics.cell_size.height as usize
                                 * dims.viewport_rows,
                             pixel_width: self.render_metrics.cell_size.width as usize * dims.cols,
