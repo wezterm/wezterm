@@ -267,6 +267,14 @@ impl LocalDomain {
             .is_some()
     }
 
+    fn is_serial(&self) -> bool {
+        let pty_system = self.pty_system.lock();
+        let pty_system: &dyn PtySystem = &**pty_system;
+        pty_system
+            .downcast_ref::<portable_pty::serial::SerialTty>()
+            .is_some()
+    }
+
     async fn fixup_command(&self, cmd: &mut CommandBuilder) -> anyhow::Result<()> {
         if let Some(wsl) = self.resolve_wsl_domain() {
             let mut args: Vec<OsString> = cmd.get_argv().clone();
@@ -455,10 +463,15 @@ impl LocalDomain {
         let config = configuration();
 
         let wsl = self.resolve_wsl_domain();
-        let default_prog = wsl
-            .as_ref()
-            .map(|wsl| wsl.default_prog.as_ref())
-            .unwrap_or(config.default_prog.as_ref());
+        let default_prog = if self.is_serial() {
+            // There is no program to run at the other end of a serial port,
+            // so the global default_prog doesn't apply here
+            None
+        } else {
+            wsl.as_ref()
+                .map(|wsl| wsl.default_prog.as_ref())
+                .unwrap_or(config.default_prog.as_ref())
+        };
 
         let mut cmd = match command {
             Some(mut cmd) => {
@@ -728,5 +741,37 @@ impl Domain for LocalDomain {
 
     fn state(&self) -> DomainState {
         DomainState::Attached
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn serial_domain_ignores_default_prog() {
+        let mut config = config::Config::default_config();
+        config.default_prog = Some(vec!["some-shell".to_string()]);
+        config::use_this_configuration(config);
+        Mux::set_mux(&Arc::new(Mux::new(None)));
+
+        let build = |domain: LocalDomain, command: Option<CommandBuilder>| {
+            smol::block_on(domain.build_command(command, None, 0)).unwrap()
+        };
+        let serial = || {
+            LocalDomain::new_serial_domain(SerialDomain {
+                name: "serial".to_string(),
+                port: None,
+                baud: None,
+            })
+            .unwrap()
+        };
+
+        assert!(build(serial(), None).is_default_prog());
+        assert!(build(serial(), Some(CommandBuilder::new_default_prog())).is_default_prog());
+
+        // Other domains still pick it up
+        let local = LocalDomain::new("local").unwrap();
+        assert_eq!(build(local, None).get_argv(), &["some-shell"]);
     }
 }
