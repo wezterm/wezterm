@@ -58,7 +58,7 @@ impl super::TermWindow {
         }
     }
 
-    pub fn mouse_event_impl(&mut self, event: MouseEvent, context: &dyn WindowOps) {
+    pub fn mouse_event_impl(&mut self, event: MouseEvent, context: &dyn WindowOps, touch: bool) {
         log::trace!("{:?}", event);
         let pane = match self.get_active_pane_or_overlay() {
             Some(pane) => pane,
@@ -115,6 +115,20 @@ impl super::TermWindow {
             .sub((padding_left + border.left.get() as f32) as isize);
         if x > 0 {
             x_pixel_offset = x_pixel_offset.max(0) % self.render_metrics.cell_size.width;
+        }
+
+        let position = ClickPosition {
+            column: x,
+            row: y,
+            x_pixel_offset,
+            y_pixel_offset,
+        };
+        if touch {
+            // Never feed continuous drags to tab switching or a pointer grab.
+            if self.current_mouse_capture.is_none() && self.resolve_ui_item(&event).is_none() {
+                self.mouse_event_terminal(pane, position, event, context, touch);
+            }
+            return;
         }
 
         self.last_mouse_coords = (x, y);
@@ -225,18 +239,7 @@ impl super::TermWindow {
             self.current_mouse_capture,
             None | Some(MouseCapture::TerminalPane(_))
         ) {
-            self.mouse_event_terminal(
-                pane,
-                ClickPosition {
-                    column: x,
-                    row: y,
-                    x_pixel_offset,
-                    y_pixel_offset,
-                },
-                event,
-                context,
-                capture_mouse,
-            );
+            self.mouse_event_terminal(pane, position, event, context, touch);
         }
 
         if prior_ui_item != ui_item {
@@ -645,13 +648,90 @@ impl super::TermWindow {
         }
     }
 
+    fn update_mouse_hover(
+        &mut self,
+        pane: &Arc<dyn Pane>,
+        position: ClickPosition,
+        event: &MouseEvent,
+        context: &dyn WindowOps,
+    ) {
+        let ClickPosition { column, row, .. } = position;
+        let dims = pane.get_dimensions();
+        let stable_row = self
+            .get_viewport(pane.pane_id())
+            .unwrap_or(dims.physical_top)
+            + row as StableRowIndex;
+
+        self.pane_state(pane.pane_id())
+            .mouse_terminal_coords
+            .replace((position, stable_row));
+
+        pane.apply_hyperlinks(stable_row..stable_row + 1, &self.config.hyperlink_rules);
+
+        struct FindCurrentLink {
+            current: Option<Arc<Hyperlink>>,
+            stable_row: StableRowIndex,
+            column: usize,
+        }
+
+        impl WithPaneLines for FindCurrentLink {
+            fn with_lines_mut(&mut self, stable_top: StableRowIndex, lines: &mut [&mut Line]) {
+                if stable_top == self.stable_row {
+                    if let Some(line) = lines.get(0) {
+                        if let Some(cell) = line.get_cell(self.column) {
+                            self.current = cell.attrs().hyperlink().cloned();
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut find_link = FindCurrentLink {
+            current: None,
+            stable_row,
+            column,
+        };
+        pane.with_lines_mut(stable_row..stable_row + 1, &mut find_link);
+        let new_highlight = find_link.current;
+
+        match (self.current_highlight.as_ref(), new_highlight) {
+            (Some(old_link), Some(new_link)) if Arc::ptr_eq(&old_link, &new_link) => {
+                // Unchanged
+            }
+            (None, None) => {
+                // Unchanged
+            }
+            (_, rhs) => {
+                // We're hovering over a different URL, so invalidate and repaint
+                // so that we render the underline correctly
+                self.current_highlight = rhs;
+                context.invalidate();
+            }
+        };
+
+        let outside_window = event.coords.x < 0
+            || event.coords.x as usize > self.dimensions.pixel_width
+            || event.coords.y < 0
+            || event.coords.y as usize > self.dimensions.pixel_height;
+
+        context.set_cursor(Some(if self.current_highlight.is_some() {
+            // When hovering over a hyperlink, show an appropriate
+            // mouse cursor to give the cue that it is clickable
+            CursorIcon::Pointer
+        } else if pane.is_mouse_grabbed() || outside_window {
+            CursorIcon::Default
+        } else {
+            CursorIcon::Text
+        }));
+    }
+
     fn mouse_event_terminal(
         &mut self,
         mut pane: Arc<dyn Pane>,
         position: ClickPosition,
         event: MouseEvent,
         context: &dyn WindowOps,
-        capture_mouse: bool,
+        touch: bool,
     ) {
         let mut is_click_to_focus_pane = false;
 
@@ -724,7 +804,7 @@ impl super::TermWindow {
             }
         }
 
-        if capture_mouse {
+        if matches!(event.kind, WMEK::Press(_)) {
             self.current_mouse_capture = Some(MouseCapture::TerminalPane(pane.pane_id()));
         }
 
@@ -770,81 +850,19 @@ impl super::TermWindow {
             event
         );
 
-        let dims = pane.get_dimensions();
-        let stable_row = self
-            .get_viewport(pane.pane_id())
-            .unwrap_or(dims.physical_top)
-            + row as StableRowIndex;
-
-        self.pane_state(pane.pane_id())
-            .mouse_terminal_coords
-            .replace((
+        if !touch {
+            self.update_mouse_hover(
+                &pane,
                 ClickPosition {
                     column,
                     row,
                     x_pixel_offset,
                     y_pixel_offset,
                 },
-                stable_row,
-            ));
-
-        pane.apply_hyperlinks(stable_row..stable_row + 1, &self.config.hyperlink_rules);
-
-        struct FindCurrentLink {
-            current: Option<Arc<Hyperlink>>,
-            stable_row: StableRowIndex,
-            column: usize,
+                &event,
+                context,
+            );
         }
-
-        impl WithPaneLines for FindCurrentLink {
-            fn with_lines_mut(&mut self, stable_top: StableRowIndex, lines: &mut [&mut Line]) {
-                if stable_top == self.stable_row {
-                    if let Some(line) = lines.get(0) {
-                        if let Some(cell) = line.get_cell(self.column) {
-                            self.current = cell.attrs().hyperlink().cloned();
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut find_link = FindCurrentLink {
-            current: None,
-            stable_row,
-            column,
-        };
-        pane.with_lines_mut(stable_row..stable_row + 1, &mut find_link);
-        let new_highlight = find_link.current;
-
-        match (self.current_highlight.as_ref(), new_highlight) {
-            (Some(old_link), Some(new_link)) if Arc::ptr_eq(&old_link, &new_link) => {
-                // Unchanged
-            }
-            (None, None) => {
-                // Unchanged
-            }
-            (_, rhs) => {
-                // We're hovering over a different URL, so invalidate and repaint
-                // so that we render the underline correctly
-                self.current_highlight = rhs;
-                context.invalidate();
-            }
-        };
-
-        let outside_window = event.coords.x < 0
-            || event.coords.x as usize > self.dimensions.pixel_width
-            || event.coords.y < 0
-            || event.coords.y as usize > self.dimensions.pixel_height;
-
-        context.set_cursor(Some(if self.current_highlight.is_some() {
-            // When hovering over a hyperlink, show an appropriate
-            // mouse cursor to give the cue that it is clickable
-            CursorIcon::Pointer
-        } else if pane.is_mouse_grabbed() || outside_window {
-            CursorIcon::Default
-        } else {
-            CursorIcon::Text
-        }));
 
         let event_trigger_type = match &event.kind {
             WMEK::Press(press) => {

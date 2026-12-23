@@ -711,6 +711,16 @@ impl WaylandWindowInner {
         self.dimensions.pixels_to_surface(pixels)
     }
 
+    /// Wayland exposes no global cursor position, so screen coordinates are
+    /// synthesized by offsetting the window-local `coords` by the window size.
+    /// Every MouseEvent reports screen_coords this way; keep them consistent.
+    fn screen_point(&self, coords: Point) -> ScreenPoint {
+        ScreenPoint::new(
+            coords.x + self.dimensions.pixel_width as isize,
+            coords.y + self.dimensions.pixel_height as isize,
+        )
+    }
+
     pub(super) fn dispatch_dropped_files(&mut self, paths: Vec<PathBuf>) {
         self.events.dispatch(WindowEvent::DroppedFile(paths));
     }
@@ -727,10 +737,7 @@ impl WaylandWindowInner {
             let event = MouseEvent {
                 kind: MouseEventKind::Move,
                 coords,
-                screen_coords: ScreenPoint::new(
-                    coords.x + self.dimensions.pixel_width as isize,
-                    coords.y + self.dimensions.pixel_height as isize,
-                ),
+                screen_coords: self.screen_point(coords),
                 mouse_buttons: self.mouse_buttons,
                 modifiers: self.modifiers,
             };
@@ -758,10 +765,7 @@ impl WaylandWindowInner {
                     _ => continue,
                 },
                 coords: self.last_mouse_coords,
-                screen_coords: ScreenPoint::new(
-                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                ),
+                screen_coords: self.screen_point(self.last_mouse_coords),
                 mouse_buttons: self.mouse_buttons,
                 modifiers: self.modifiers,
             };
@@ -774,10 +778,7 @@ impl WaylandWindowInner {
             let event = MouseEvent {
                 kind: MouseEventKind::HorzScrollCols(-cols_delta),
                 coords: self.last_mouse_coords,
-                screen_coords: ScreenPoint::new(
-                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                ),
+                screen_coords: self.screen_point(self.last_mouse_coords),
                 mouse_buttons: self.mouse_buttons,
                 modifiers: self.modifiers,
             };
@@ -788,10 +789,7 @@ impl WaylandWindowInner {
             let event = MouseEvent {
                 kind: MouseEventKind::VertScrollLines(-lines_delta),
                 coords: self.last_mouse_coords,
-                screen_coords: ScreenPoint::new(
-                    self.last_mouse_coords.x + self.dimensions.pixel_width as isize,
-                    self.last_mouse_coords.y + self.dimensions.pixel_height as isize,
-                ),
+                screen_coords: self.screen_point(self.last_mouse_coords),
                 mouse_buttons: self.mouse_buttons,
                 modifiers: self.modifiers,
             };
@@ -802,6 +800,22 @@ impl WaylandWindowInner {
             self.events.dispatch(WindowEvent::MouseLeave);
             self.refresh_frame();
         }
+    }
+
+    pub(super) fn dispatch_touch_scroll(&mut self, lines: i16, (x, y): (f64, f64)) {
+        // Do not update last_mouse_coords: the next pointer button or wheel
+        // event may arrive without an intervening pointer motion.
+        let coords = Point::new(
+            self.surface_to_pixels(x as i32) as isize,
+            self.surface_to_pixels(y as i32) as isize,
+        );
+        self.events.dispatch(WindowEvent::TouchScroll(MouseEvent {
+            kind: MouseEventKind::VertScrollLines(lines),
+            coords,
+            screen_coords: self.screen_point(coords),
+            mouse_buttons: MouseButtons::NONE,
+            modifiers: self.modifiers,
+        }));
     }
 
     pub(crate) fn dispatch_pending_event(&mut self) {
