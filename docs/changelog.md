@@ -326,6 +326,8 @@ As features stabilize some brief notes about them will accumulate here.
   Thanks to @bew! #8001
 * IME: committed text is now handled correctly in prompt overlays such as
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
+* The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
+  query parameters without a value and base64 padding. #6321
 * `wezterm serial` now ignores `default_prog` and just opens the port.
   #5846 #7241
 
