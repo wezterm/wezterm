@@ -3317,11 +3317,11 @@ impl TermWindow {
                             cols: dims.cols,
                             rows: dims.viewport_rows,
                             dpi: self.terminal_size.dpi,
-                            pixel_height: (self.terminal_size.pixel_height
-                                / self.terminal_size.rows)
+                            // Don't derive the cell size from terminal_size: it has
+                            // no rows or cols if the window is too small for them
+                            pixel_height: self.render_metrics.cell_size.height as usize
                                 * dims.viewport_rows,
-                            pixel_width: (self.terminal_size.pixel_width / self.terminal_size.cols)
-                                * dims.cols,
+                            pixel_width: self.render_metrics.cell_size.width as usize * dims.cols,
                         })
                         .ok();
                 }

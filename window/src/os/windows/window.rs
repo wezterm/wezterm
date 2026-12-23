@@ -302,6 +302,12 @@ impl WindowInner {
         }
         */
 
+        if is_minimized(self.hwnd.0) {
+            // The client rect is that of the minimized frame now, which can be
+            // too small for even a single row. Keep the size from before.
+            return false;
+        }
+
         let mut rect = RECT {
             left: 0,
             bottom: 0,
@@ -1273,6 +1279,22 @@ unsafe fn wm_nchittest(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) ->
     }
 
     Some(HTCLIENT)
+}
+
+/// Whether the window is minimized, or about to be restored from that.
+/// The first WM_WINDOWPOSCHANGED of a restore still has the minimized size, but
+/// IsIconic is already false then. The window is still at the off-screen
+/// position where Windows puts minimized windows, so check for that as well.
+fn is_minimized(hwnd: HWND) -> bool {
+    const MINIMIZED_POS: i32 = -32000;
+
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        IsIconic(hwnd) != 0
+            || (GetWindowRect(hwnd, &mut rect) != 0
+                && rect.left == MINIMIZED_POS
+                && rect.top == MINIMIZED_POS)
+    }
 }
 
 fn get_window_state(hwnd: HWND) -> WindowState {
