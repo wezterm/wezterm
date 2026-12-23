@@ -4,6 +4,7 @@ use config::lua::{
     emit_event, get_or_create_module, get_or_create_sub_module, is_event_emission, wrap_callback,
 };
 use config::ConfigSubscription;
+use std::fmt::Write;
 use std::rc::Rc;
 use std::sync::Mutex;
 
@@ -180,14 +181,26 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// chrono reports an invalid format string as a formatting error, which
+/// `to_string` turns into a panic. Raise a lua error instead.
+fn format_time<Tz: TimeZone>(time: &DateTime<Tz>, format: &str) -> mlua::Result<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let mut result = String::new();
+    write!(result, "{}", time.format(format))
+        .map_err(|_| mlua::Error::external(format!("invalid strftime format string {format:?}")))?;
+    Ok(result)
+}
+
 fn strftime_utc<'lua>(_: &'lua Lua, format: String) -> mlua::Result<String> {
     let local: DateTime<Utc> = Utc::now();
-    Ok(local.format(&format).to_string())
+    format_time(&local, &format)
 }
 
 fn strftime<'lua>(_: &'lua Lua, format: String) -> mlua::Result<String> {
     let local: DateTime<Local> = Local::now();
-    Ok(local.format(&format).to_string())
+    format_time(&local, &format)
 }
 
 async fn sleep_ms<'lua>(_: &'lua Lua, milliseconds: u64) -> mlua::Result<()> {
@@ -209,10 +222,10 @@ impl UserData for Time {
         });
         methods.add_method("format", |_, this, format: String| {
             let local: DateTime<Local> = this.utc.into();
-            Ok(local.format(&format).to_string())
+            format_time(&local, &format)
         });
         methods.add_method("format_utc", |_, this, format: String| {
-            Ok(this.utc.format(&format).to_string())
+            format_time(&this.utc, &format)
         });
         methods.add_method("sun_times", |lua, this, (lat, lon): (f64, f64)| {
             let info = spa::calc_sunrise_and_set(this.utc, lat, lon)
@@ -273,4 +286,23 @@ struct SunTimes {
     set: Option<Time>,
     up: bool,
     progression: f64,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn strftime_format() {
+        let time = Utc.with_ymd_and_hms(2024, 11, 5, 6, 4, 40).unwrap();
+        assert_eq!(
+            format_time(&time, "%a %b %-d %H:%M %Z").unwrap(),
+            "Tue Nov 5 06:04 UTC"
+        );
+
+        for format in ["%EZ", "%H:%M %EZ", "%"] {
+            let err = format_time(&time, format).unwrap_err().to_string();
+            assert!(err.contains("invalid strftime format"), "{format}: {err}");
+        }
+    }
 }
