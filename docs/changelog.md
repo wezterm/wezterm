@@ -328,6 +328,9 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* `wezterm.strftime`, `wezterm.strftime_utc`, `Time:format` and
+  `Time:format_utc` now raise a lua error when the format string is invalid.
+  Thanks to @Terru03! #6361
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
