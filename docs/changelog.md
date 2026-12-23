@@ -326,8 +326,8 @@ As features stabilize some brief notes about them will accumulate here.
   Thanks to @bew! #8001
 * IME: committed text is now handled correctly in prompt overlays such as
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
-* The default `hyperlink_rules` dropped a trailing `=` from URLs, which broke
-  links that end in base64 padding. #6321
+* The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
+  query parameters without a value and base64 padding. #6321
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
