@@ -304,7 +304,8 @@ pub struct TerminalState {
     application_cursor_keys: bool,
     modify_other_keys: Option<i64>,
 
-    /// DECANM: set means ANSI mode (the normal state), reset means VT52 mode.
+    /// DECANM: set (true) means ANSI mode (the normal state), reset (false) means VT52 mode.
+    /// We only hold the flag to report it back, WezTerm does not support VT52 mode.
     dec_ansi_mode: bool,
 
     /// https://vt100.net/dec/ek-vt38t-ug-001.pdf#page=132 has a

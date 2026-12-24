@@ -424,14 +424,18 @@ fn test_decanm_reports_ansi_mode_by_default() {
         String::from_utf8(reply).unwrap()
     };
 
+    // A new terminal is in ANSI mode
     k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
 
+    // Resetting the mode is reported
     term.set_mode("?2", false);
     k9::assert_equal!(query(&mut term), "\x1b[?2;2$y");
 
+    // Setting it again is reported too
     term.set_mode("?2", true);
     k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
 
+    // RIS (full reset) goes back to ANSI mode
     term.set_mode("?2", false);
     term.print("\x1bc");
     k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
