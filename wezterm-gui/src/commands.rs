@@ -1063,6 +1063,15 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             menubar: &[],
             icon: None,
         },
+        RenameTab => CommandDef {
+            brief: "Rename tab...".into(),
+            doc: "Prompts for a custom title for the current tab. An empty title clears the custom title."
+                .into(),
+            keys: vec![],
+            args: &[ArgType::ActiveTab],
+            menubar: &["Shell"],
+            icon: None,
+        },
         CloseCurrentTab { confirm: true } => CommandDef {
             brief: "Close current Tab".into(),
             doc: "Closes the current tab, terminating all the \
@@ -2036,6 +2045,7 @@ fn compute_default_actions() -> Vec<KeyAssignment> {
             domain: SpawnTabDomain::CurrentPaneDomain,
             ..Default::default()
         }),
+        RenameTab,
         CloseCurrentTab { confirm: true },
         CloseCurrentPane { confirm: true },
         DetachDomain(SpawnTabDomain::CurrentPaneDomain),
@@ -2144,4 +2154,29 @@ fn compute_default_actions() -> Vec<KeyAssignment> {
         // ----------------- Misc
         OpenLinkAtMouseCursor,
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_tab_is_discoverable_without_a_default_binding() {
+        // A descriptor alone is not enough: the action must also be included
+        // in the commands expanded for the palette, independently of bindings.
+        let config = ConfigHandle::default_config();
+        let commands = CommandDef::expanded_commands(&config);
+        let rename = commands
+            .iter()
+            .find(|command| command.action == KeyAssignment::RenameTab)
+            .expect("RenameTab must appear in the built-in palette");
+        assert_eq!(rename.brief, "Rename tab...");
+        assert!(rename.keys.is_empty());
+        assert!(!CommandDef::default_key_assignments(&config)
+            .iter()
+            .any(|(_, _, action)| *action == KeyAssignment::RenameTab));
+
+        let descriptor = derive_command_from_key_assignment(&KeyAssignment::RenameTab).unwrap();
+        assert_eq!(descriptor.args, &[ArgType::ActiveTab]);
+    }
 }
