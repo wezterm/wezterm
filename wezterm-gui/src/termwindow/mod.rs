@@ -3380,7 +3380,9 @@ impl TermWindow {
     }
 
     fn scroll_to_bottom(&mut self, pane: &Arc<dyn Pane>) {
-        self.pane_state(pane.pane_id()).viewport = None;
+        if self.get_viewport(pane.pane_id()).is_some() {
+            self.set_viewport(pane.pane_id(), None, pane.get_dimensions());
+        }
     }
 
     fn get_active_pane_no_overlay(&self) -> Option<Arc<dyn Pane>> {

@@ -460,6 +460,9 @@ pub struct QuickSelectArguments {
     /// How many lines before and how many lines after the viewport to
     /// search to produce the quickselect results
     pub scope_lines: Option<usize>,
+    /// Restrict matches to the viewport, ignoring scope_lines.
+    #[dynamic(default)]
+    pub viewport_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, FromDynamic, ToDynamic)]
