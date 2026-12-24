@@ -115,6 +115,8 @@ pub(crate) struct WindowInner {
 
     last_size: Option<Dimensions>,
     in_size_move: bool,
+    /// Whether the window was minimized when we last saw its position change
+    minimized: bool,
     dead_pending: Option<(Modifiers, u32)>,
     saved_placement: Option<WINDOWPLACEMENT>,
     track_mouse_leave: bool,
@@ -538,6 +540,7 @@ impl Window {
             keyboard_info: KeyboardLayoutInfo::new(),
             last_size: None,
             in_size_move: false,
+            minimized: false,
             dead_pending: None,
             saved_placement: None,
             track_mouse_leave: false,
@@ -1557,8 +1560,34 @@ unsafe fn wm_windowposchanged(
     _lparam: LPARAM,
 ) -> Option<LRESULT> {
     // let pos = &*(lparam as *const WINDOWPOS);
+    if let Some(inner) = rc_from_hwnd(hwnd) {
+        let minimized = IsIconic(hwnd) != 0;
+        let was_minimized = std::mem::replace(&mut inner.borrow_mut().minimized, minimized);
+        if was_minimized && !minimized {
+            enable_system_menu_minimize(hwnd);
+        }
+    }
     wm_size(hwnd, 0, 0, 0)?;
     Some(0)
+}
+
+/// Re-enable "Minimize" in the window's system menu.
+///
+/// Once a window has its own copy of the system menu (which any process
+/// can create by calling `GetSystemMenu(hwnd, FALSE)`), Windows only
+/// updates the state of its items when the menu is shown. If the menu
+/// was shown while the window was minimized, "Minimize" stays disabled
+/// after the window is restored, and the taskbar then won't minimize the
+/// window when its button is clicked.
+/// We call this when the window leaves the minimized state.
+unsafe fn enable_system_menu_minimize(hwnd: HWND) {
+    if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_MINIMIZEBOX == 0 {
+        return;
+    }
+    let menu = GetSystemMenu(hwnd, winapi::shared::minwindef::FALSE);
+    if !menu.is_null() {
+        EnableMenuItem(menu, SC_MINIMIZE as UINT, MF_BYCOMMAND | MF_ENABLED);
+    }
 }
 
 unsafe fn wm_size(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
