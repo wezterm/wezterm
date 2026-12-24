@@ -35,6 +35,7 @@ pub(crate) mod performer;
 mod sixel;
 use crate::terminalstate::image::*;
 use crate::terminalstate::kitty::*;
+pub use crate::terminalstate::kitty::{ActionPreparer, PreparedAction, PreparedKittyImage};
 
 lazy_static::lazy_static! {
     static ref DB: Database = {

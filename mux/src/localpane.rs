@@ -31,8 +31,9 @@ use url::Url;
 use wezterm_dynamic::Value;
 use wezterm_term::color::ColorPalette;
 use wezterm_term::{
-    Alert, AlertHandler, Clipboard, DownloadHandler, KeyCode, KeyModifiers, MouseEvent, Progress,
-    SemanticZone, StableRowIndex, Terminal, TerminalConfiguration, TerminalSize,
+    ActionPreparer, Alert, AlertHandler, Clipboard, DownloadHandler, KeyCode, KeyModifiers,
+    MouseEvent, Progress, SemanticZone, StableRowIndex, Terminal, TerminalConfiguration,
+    TerminalSize,
 };
 
 const PROC_INFO_CACHE_TTL: Duration = Duration::from_millis(300);
@@ -124,6 +125,7 @@ pub enum LocalPaneConnectionState {
 pub struct LocalPane {
     pane_id: PaneId,
     terminal: Mutex<Terminal>,
+    action_preparer: Mutex<ActionPreparer>,
     process: Mutex<ProcessState>,
     pty: Mutex<Box<dyn MasterPty>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -388,7 +390,17 @@ impl Pane for LocalPane {
     }
 
     fn perform_actions(&self, actions: Vec<termwiz::escape::Action>) {
-        self.terminal.lock().perform_actions(actions)
+        if !configuration().enable_kitty_graphics {
+            self.terminal.lock().perform_actions(actions);
+            return;
+        }
+
+        // Decode images before taking the terminal lock: the gui needs that
+        // lock to paint. The preparer stays locked until the actions are
+        // applied so that they can't be reordered.
+        let mut preparer = self.action_preparer.lock();
+        let actions = preparer.prepare(actions);
+        self.terminal.lock().perform_prepared_actions(actions)
     }
 
     fn mouse_event(&self, event: MouseEvent) -> Result<(), Error> {
@@ -1023,6 +1035,7 @@ impl LocalPane {
         Self {
             pane_id,
             terminal: Mutex::new(terminal),
+            action_preparer: Mutex::new(ActionPreparer::default()),
             process: Mutex::new(ProcessState::Running {
                 child_waiter: process,
                 pid,

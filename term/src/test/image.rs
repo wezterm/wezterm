@@ -124,3 +124,61 @@ fn kitty_frame_edit_keeps_the_stored_hash_current() {
 
     assert_ne!(edited_hash, transmitted_hash);
 }
+
+/// Feed `chunks` through an `ActionPreparer`, one call per chunk.
+fn print_prepared(term: &mut TestTerm, chunks: &[&str]) {
+    let mut parser = wezterm_escape_parser::parser::Parser::new();
+    let mut preparer = ActionPreparer::default();
+    for chunk in chunks {
+        let actions = parser.parse_as_vec(chunk.as_bytes());
+        term.perform_prepared_actions(preparer.prepare(actions));
+    }
+}
+
+/// Preparing the actions ahead of time must have the same result as applying
+/// them directly, including when an image arrives in several chunks that are
+/// spread over several calls with text in between.
+#[test]
+fn kitty_prepared_image_matches_direct() {
+    let (head, tail) = TINY_PNG_BASE64.split_at(64);
+    let (mid, tail) = tail.split_at(64);
+    let chunks = [
+        format!("a\x1b_Ga=T,t=d,f=100,i=7,m=1;{head}\x1b\\b"),
+        format!("\x1b_Gm=1;{mid}\x1b\\"),
+        format!("c\x1b_Gm=0;{tail}\x1b\\d"),
+    ];
+    let chunks: Vec<&str> = chunks.iter().map(|s| s.as_str()).collect();
+
+    let mut direct = TestTerm::new(3, 10, 0);
+    for chunk in &chunks {
+        direct.print(chunk.as_bytes());
+    }
+    let mut prepared = TestTerm::new(3, 10, 0);
+    print_prepared(&mut prepared, &chunks);
+
+    std::assert_eq!(first_image(&prepared).hash(), first_image(&direct).hash());
+    std::assert_eq!(prepared.cursor_pos(), direct.cursor_pos());
+    std::assert_eq!(
+        prepared.screen().visible_lines(),
+        direct.screen().visible_lines()
+    );
+}
+
+/// An image that can't be decoded is dropped, and doesn't disturb the text
+/// around it or the image that follows.
+#[test]
+fn kitty_prepared_bad_image_is_dropped() {
+    let mut term = TestTerm::new(3, 10, 0);
+    print_prepared(
+        &mut term,
+        &[
+            "a\x1b_Ga=T,t=d,f=100,m=1;AAAA\x1b\\",
+            "\x1b_Gm=0;AAAA\x1b\\b",
+        ],
+    );
+    assert_visible_contents(&term, file!(), line!(), &["ab", "", ""]);
+
+    let good = format!("\x1b_Ga=T,t=d,f=100;{TINY_PNG_BASE64}\x1b\\");
+    print_prepared(&mut term, &[&good]);
+    first_image(&term);
+}

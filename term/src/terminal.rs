@@ -183,4 +183,17 @@ impl Terminal {
         }
         self.trigger_unseen_output_notif();
     }
+
+    /// Like `perform_actions`, for actions that went through an
+    /// `ActionPreparer` first.
+    pub fn perform_prepared_actions(&mut self, actions: Vec<PreparedAction>) {
+        self.state.increment_seqno();
+        {
+            let mut performer = Performer::new(&mut self.state);
+            for action in actions {
+                performer.perform_prepared(action);
+            }
+        }
+        self.trigger_unseen_output_notif();
+    }
 }

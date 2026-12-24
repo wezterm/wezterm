@@ -2,7 +2,9 @@ use crate::terminal::{Alert, Progress};
 use crate::terminalstate::{
     default_color_map, CharSet, MouseEncoding, TabStop, UnicodeVersionStackEntry,
 };
-use crate::{ClipboardSelection, Position, TerminalState, VisibleRowIndex, DCS, ST};
+use crate::{
+    ClipboardSelection, Position, PreparedAction, TerminalState, VisibleRowIndex, DCS, ST,
+};
 use finl_unicode::grapheme_clusters::Graphemes;
 use log::{debug, error};
 use num_traits::FromPrimitive;
@@ -281,6 +283,18 @@ impl<'a> Performer<'a> {
             Action::KittyImage(img) => {
                 self.flush_print();
                 if let Err(err) = self.kitty_img(*img) {
+                    log::error!("kitty_img: {:#}", err);
+                }
+            }
+        }
+    }
+
+    pub fn perform_prepared(&mut self, action: PreparedAction) {
+        match action {
+            PreparedAction::Action(action) => self.perform(action),
+            PreparedAction::KittyImage(img) => {
+                self.flush_print();
+                if let Err(err) = img.and_then(|img| self.kitty_img_prepared(img)) {
                     log::error!("kitty_img: {:#}", err);
                 }
             }
