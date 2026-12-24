@@ -174,6 +174,10 @@ As features stabilize some brief notes about them will accumulate here.
   `CTRL-u` to kill back to the start of the line. Thanks to @bew! #8013
 
 #### Fixed
+* Multiplexer: two quick changes of a tab title could make the client and the
+  mux server send each other's previous title back forever. The title then
+  flickered and the connection carried a constant stream of updates. The
+  client now de-bounces tab titles, as it already did for window titles.
 * Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the
   alternate screen for panes in a `wezterm connect` domain, because the client
   always reported the alternate screen as inactive. The server now advises the
