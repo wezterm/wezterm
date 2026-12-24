@@ -3,8 +3,8 @@ use crate::termwindow::{
     GuiWin, MouseCapture, PositionedSplit, ScrollHit, TermWindowNotif, UIItem, UIItemType, TMB,
 };
 use ::window::{
-    CursorIcon, MouseButtons as WMB, MouseEvent, MouseEventKind as WMEK, MousePress,
-    WindowDecorations, WindowOps, WindowState,
+    CursorIcon, MouseButtons as WMB, MouseEvent, MouseEventKind as WMEK, MousePress, Point,
+    ScreenPoint, WindowDecorations, WindowOps, WindowState,
 };
 use config::keyassignment::{KeyAssignment, MouseEventTrigger, SpawnTabDomain};
 use config::MouseEventAltScreen;
@@ -22,6 +22,87 @@ use termwiz::surface::Line;
 use wezterm_dynamic::ToDynamic;
 use wezterm_term::input::{MouseButton, MouseEventKind as TMEK};
 use wezterm_term::{ClickPosition, LastMouseClick, StableRowIndex};
+
+const WINDOW_DRAG_THRESHOLD_LOGICAL_PX: f64 = 4.0;
+
+#[derive(Debug)]
+pub(crate) enum WindowDragState {
+    Pending {
+        start: MouseEvent,
+        allow_client_move: bool,
+    },
+    ClientMove(MouseEvent),
+    WmMove,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WindowDragStep {
+    request_wm_move: Option<ScreenPoint>,
+    client_top_left: Option<ScreenPoint>,
+}
+
+impl WindowDragStep {
+    const NONE: Self = Self {
+        request_wm_move: None,
+        client_top_left: None,
+    };
+}
+
+fn drag_top_left(start: &MouseEvent, screen_coords: ScreenPoint) -> ScreenPoint {
+    // Infer the original window top-left from the initial screen/local
+    // coordinate pair and apply the total pointer delta.
+    let delta_x = start.screen_coords.x - screen_coords.x;
+    let delta_y = start.screen_coords.y - screen_coords.y;
+    ScreenPoint::new(
+        (start.screen_coords.x - start.coords.x) - delta_x,
+        (start.screen_coords.y - start.coords.y) - delta_y,
+    )
+}
+
+impl WindowDragState {
+    fn step(&mut self, coords: Point, screen_coords: ScreenPoint, dpi: usize) -> WindowDragStep {
+        match self {
+            Self::Pending {
+                start,
+                allow_client_move,
+            } => {
+                // Measure the drag threshold in window-local coordinates scaled
+                // by window DPI so compositor grabs do not swallow clicks and
+                // screen coordinate offsets do not trigger premature drags.
+                let dx = start.coords.x as f64 - coords.x as f64;
+                let dy = start.coords.y as f64 - coords.y as f64;
+                let threshold_px = (WINDOW_DRAG_THRESHOLD_LOGICAL_PX * dpi as f64
+                    / ::window::DEFAULT_DPI)
+                    .max(WINDOW_DRAG_THRESHOLD_LOGICAL_PX);
+                if dx.hypot(dy) < threshold_px {
+                    return WindowDragStep::NONE;
+                }
+
+                let start = start.clone();
+                let start_screen = start.screen_coords;
+                if *allow_client_move {
+                    let top_left = drag_top_left(&start, screen_coords);
+                    *self = Self::ClientMove(start);
+                    WindowDragStep {
+                        request_wm_move: Some(start_screen),
+                        client_top_left: Some(top_left),
+                    }
+                } else {
+                    *self = Self::WmMove;
+                    WindowDragStep {
+                        request_wm_move: Some(start_screen),
+                        client_top_left: None,
+                    }
+                }
+            }
+            Self::ClientMove(start) => WindowDragStep {
+                request_wm_move: None,
+                client_top_left: Some(drag_top_left(start, screen_coords)),
+            },
+            Self::WmMove => WindowDragStep::NONE,
+        }
+    }
+}
 
 impl super::TermWindow {
     fn resolve_ui_item(&self, event: &MouseEvent) -> Option<UIItem> {
@@ -125,7 +206,7 @@ impl super::TermWindow {
             WMEK::Release(ref press) => {
                 self.current_mouse_capture = None;
                 self.current_mouse_buttons.retain(|p| p != press);
-                if press == &MousePress::Left && self.window_drag_position.take().is_some() {
+                if press == &MousePress::Left && self.window_drag.take().is_some() {
                     // Completed a window drag
                     return;
                 }
@@ -158,24 +239,17 @@ impl super::TermWindow {
             }
 
             WMEK::Move => {
-                if let Some(start) = self.window_drag_position.as_ref() {
-                    // Dragging the window
-                    // Compute the distance since the initial event
-                    let delta_x = start.screen_coords.x - event.screen_coords.x;
-                    let delta_y = start.screen_coords.y - event.screen_coords.y;
-
-                    // Now compute a new window position.
-                    // We don't have a direct way to get the position,
-                    // but we can infer it by comparing the mouse coords
-                    // with the screen coords in the initial event.
-                    // This computes the original top_left position,
-                    // and applies the total drag delta to it.
-                    let top_left = ::window::ScreenPoint::new(
-                        (start.screen_coords.x - start.coords.x) - delta_x,
-                        (start.screen_coords.y - start.coords.y) - delta_y,
-                    );
-                    // and now tell the window to go there
-                    context.set_window_position(top_left);
+                if let Some(drag) = self.window_drag.as_mut() {
+                    let step = drag.step(event.coords, event.screen_coords, self.dimensions.dpi);
+                    if let Some(pos) = step.request_wm_move {
+                        // Pass the press origin so backends have the drag
+                        // anchor even without a preceding hover move.
+                        context.set_window_drag_position(pos);
+                        context.request_drag_move();
+                    }
+                    if let Some(top_left) = step.client_top_left {
+                        context.set_window_position(top_left);
+                    }
                     return;
                 }
 
@@ -471,6 +545,7 @@ impl super::TermWindow {
                     let maximized = self
                         .window_state
                         .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
+                    let mut toggled = false;
                     if let Some(ref window) = self.window {
                         if self.config.window_decorations
                             == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE
@@ -481,14 +556,18 @@ impl super::TermWindow {
                                 } else {
                                     window.maximize();
                                 }
+                                toggled = true;
                             }
                         }
                     }
-                    // Potentially starting a drag by the tab bar
-                    if !maximized {
-                        self.window_drag_position.replace(event.clone());
+                    // Delay starting a drag until pointer motion crosses the
+                    // click threshold so double-click maximize is not lost.
+                    if !toggled && !self.window_state.contains(WindowState::FULL_SCREEN) {
+                        self.window_drag = Some(WindowDragState::Pending {
+                            start: event.clone(),
+                            allow_client_move: !maximized,
+                        });
                     }
-                    context.request_drag_move();
                 }
                 TabBarItem::WindowButton(button) => {
                     use window::IntegratedTitleButton as Button;
@@ -1054,5 +1133,215 @@ fn mouse_press_to_tmb(press: &MousePress) -> TMB {
         MousePress::Left => TMB::Left,
         MousePress::Right => TMB::Right,
         MousePress::Middle => TMB::Middle,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_mouse_event(coords: (isize, isize), screen_coords: (isize, isize)) -> MouseEvent {
+        MouseEvent {
+            kind: WMEK::Press(MousePress::Left),
+            coords: Point::new(coords.0, coords.1),
+            screen_coords: ScreenPoint::new(screen_coords.0, screen_coords.1),
+            mouse_buttons: WMB::LEFT,
+            modifiers: ::window::Modifiers::NONE,
+        }
+    }
+
+    // Sub-threshold pointer wiggle at 1x stays pending with no drag actions.
+    #[test]
+    fn drag_stays_pending_within_threshold_at_1x() {
+        let base_dpi = ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::Pending {
+            start,
+            allow_client_move: true,
+        };
+
+        assert_eq!(
+            drag.step(Point::new(103, 10), ScreenPoint::new(503, 210), base_dpi),
+            WindowDragStep::NONE
+        );
+        assert!(matches!(drag, WindowDragState::Pending { .. }));
+
+        assert_eq!(
+            drag.step(Point::new(102, 13), ScreenPoint::new(502, 213), base_dpi),
+            WindowDragStep::NONE
+        );
+        assert!(matches!(drag, WindowDragState::Pending { .. }));
+    }
+
+    // Drag threshold is measured from window-local coords rather than screen coords.
+    #[test]
+    fn drag_threshold_uses_window_local_coords() {
+        let base_dpi = ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::Pending {
+            start,
+            allow_client_move: true,
+        };
+
+        assert_eq!(
+            drag.step(Point::new(101, 10), ScreenPoint::new(600, 310), base_dpi),
+            WindowDragStep::NONE
+        );
+        assert!(matches!(drag, WindowDragState::Pending { .. }));
+
+        assert_eq!(
+            drag.step(Point::new(104, 10), ScreenPoint::new(502, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(402, 200)),
+            }
+        );
+    }
+
+    // Crossing the 1x threshold starts moving once in any direction without re-requesting WM move.
+    #[test]
+    fn drag_crosses_threshold_at_1x_across_directions() {
+        let base_dpi = ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+
+        let mut pos_drag = WindowDragState::Pending {
+            start: start.clone(),
+            allow_client_move: true,
+        };
+        assert_eq!(
+            pos_drag.step(Point::new(104, 10), ScreenPoint::new(504, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(404, 200)),
+            }
+        );
+        assert_eq!(
+            pos_drag.step(Point::new(101, 10), ScreenPoint::new(501, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: None,
+                client_top_left: Some(ScreenPoint::new(401, 200)),
+            }
+        );
+
+        let mut neg_drag = WindowDragState::Pending {
+            start: start.clone(),
+            allow_client_move: true,
+        };
+        assert_eq!(
+            neg_drag.step(Point::new(96, 10), ScreenPoint::new(496, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(396, 200)),
+            }
+        );
+
+        let mut diag_drag = WindowDragState::Pending {
+            start,
+            allow_client_move: true,
+        };
+        assert_eq!(
+            diag_drag.step(Point::new(103, 13), ScreenPoint::new(503, 213), base_dpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(403, 203)),
+            }
+        );
+    }
+
+    // HiDPI 2x scales the physical pixel drag threshold to 8 pixels.
+    #[test]
+    fn drag_threshold_scales_for_2x_hidpi() {
+        let hidpi = 2 * ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::Pending {
+            start,
+            allow_client_move: true,
+        };
+
+        assert_eq!(
+            drag.step(Point::new(107, 10), ScreenPoint::new(507, 210), hidpi),
+            WindowDragStep::NONE
+        );
+        assert!(matches!(drag, WindowDragState::Pending { .. }));
+
+        assert_eq!(
+            drag.step(Point::new(108, 10), ScreenPoint::new(508, 210), hidpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(408, 200)),
+            }
+        );
+        assert_eq!(
+            drag.step(Point::new(112, 10), ScreenPoint::new(512, 210), hidpi),
+            WindowDragStep {
+                request_wm_move: None,
+                client_top_left: Some(ScreenPoint::new(412, 200)),
+            }
+        );
+    }
+
+    // Zero DPI clamps to the baseline 4-pixel threshold.
+    #[test]
+    fn drag_threshold_clamps_when_dpi_is_zero() {
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::Pending {
+            start,
+            allow_client_move: true,
+        };
+
+        assert_eq!(
+            drag.step(Point::new(103, 10), ScreenPoint::new(503, 210), 0),
+            WindowDragStep::NONE
+        );
+        assert_eq!(
+            drag.step(Point::new(104, 10), ScreenPoint::new(504, 210), 0),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: Some(ScreenPoint::new(404, 200)),
+            }
+        );
+    }
+
+    // Maximized drags request a WM move once without client-side window positioning.
+    #[test]
+    fn maximized_drag_requests_wm_move_without_client_positioning() {
+        let base_dpi = ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::Pending {
+            start,
+            allow_client_move: false,
+        };
+
+        assert_eq!(
+            drag.step(Point::new(103, 10), ScreenPoint::new(503, 210), base_dpi),
+            WindowDragStep::NONE
+        );
+        assert_eq!(
+            drag.step(Point::new(104, 10), ScreenPoint::new(504, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: Some(ScreenPoint::new(500, 210)),
+                client_top_left: None,
+            }
+        );
+        assert_eq!(
+            drag.step(Point::new(120, 30), ScreenPoint::new(520, 230), base_dpi),
+            WindowDragStep::NONE
+        );
+    }
+
+    // Direct client-move drags reposition immediately with no WM move request.
+    #[test]
+    fn client_move_repositions_immediately_without_threshold() {
+        let base_dpi = ::window::DEFAULT_DPI as usize;
+        let start = test_mouse_event((100, 10), (500, 210));
+        let mut drag = WindowDragState::ClientMove(start);
+
+        assert_eq!(
+            drag.step(Point::new(101, 10), ScreenPoint::new(501, 210), base_dpi),
+            WindowDragStep {
+                request_wm_move: None,
+                client_top_left: Some(ScreenPoint::new(401, 200)),
+            }
+        );
     }
 }

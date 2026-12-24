@@ -41,6 +41,7 @@ use config::{
 };
 use lfucache::*;
 use mlua::{FromLua, LuaSerdeExt, UserData, UserDataFields};
+use mouseevent::WindowDragState;
 use mux::pane::{
     CachePolicy, CloseReason, Pane, PaneId, Pattern as MuxPattern, PerformAssignmentResult,
 };
@@ -402,7 +403,7 @@ pub struct TermWindow {
     /// If so, we ignore mouse events until released
     is_click_to_focus_window: bool,
     last_mouse_coords: (usize, i64),
-    window_drag_position: Option<MouseEvent>,
+    window_drag: Option<WindowDragState>,
     current_mouse_event: Option<MouseEvent>,
     prev_cursor: PrevCursorPos,
     last_scroll_info: RenderableDimensions,
@@ -537,6 +538,7 @@ impl TermWindow {
             self.current_mouse_buttons.clear();
             self.current_mouse_capture = None;
             self.is_click_to_focus_window = false;
+            self.window_drag = None;
 
             for state in self.pane_state.borrow_mut().values_mut() {
                 state.mouse_terminal_coords.take();
@@ -720,7 +722,7 @@ impl TermWindow {
             right_status: String::new(),
             left_status: String::new(),
             last_mouse_coords: (0, -1),
-            window_drag_position: None,
+            window_drag: None,
             current_mouse_event: None,
             current_modifier_and_leds: Default::default(),
             prev_cursor: PrevCursorPos::new(),
@@ -2829,7 +2831,10 @@ impl TermWindow {
                 self.clear_selection(pane);
             }
             StartWindowDrag => {
-                self.window_drag_position = self.current_mouse_event.clone();
+                self.window_drag = self
+                    .current_mouse_event
+                    .clone()
+                    .map(WindowDragState::ClientMove);
             }
             OpenLinkAtMouseCursor => {
                 self.do_open_link_at_mouse_cursor(pane);

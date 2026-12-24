@@ -20,11 +20,14 @@ mod spawn;
 pub use cursor_icon::CursorIcon;
 pub use raw_window_handle;
 
+/// Baseline 1x DPI used for static scaling calculations on macOS.
 #[cfg(target_os = "macos")]
-pub(crate) const DEFAULT_DPI: f64 = 72.0;
+pub const DEFAULT_DPI: f64 = 72.0;
+/// Baseline 1x DPI used for static scaling calculations on non-macOS platforms.
 #[cfg(not(target_os = "macos"))]
-pub(crate) const DEFAULT_DPI: f64 = 96.0;
+pub const DEFAULT_DPI: f64 = 96.0;
 
+/// Returns the active connection's effective DPI, falling back to `DEFAULT_DPI`.
 pub fn default_dpi() -> f64 {
     match Connection::get() {
         Some(conn) => conn.default_dpi(),
