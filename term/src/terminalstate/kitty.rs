@@ -167,6 +167,13 @@ impl TerminalState {
                 let image_id = self.kitty_img_transmit(transmit, verbosity)?;
                 self.kitty_img_place(Some(image_id), image_number, placement, verbosity)
             }
+            KittyImage::TransmitFrame {
+                transmit,
+                frame,
+                verbosity,
+            } => self
+                .kitty_frame_transmit(transmit, frame, verbosity)
+                .context("KittyImage::TransmitFrame"),
             _ => anyhow::bail!("impossible KittImage variant"),
         }
     }
@@ -275,8 +282,16 @@ impl TerminalState {
                 frame,
                 verbosity,
             } => {
-                if let Err(err) = self.kitty_frame_transmit(transmit, frame, verbosity) {
-                    log::error!("Error {:#} while handling KittyImage::TransmitFrame", err,);
+                let more_data_follows = transmit.more_data_follows;
+                let img = KittyImage::TransmitFrame {
+                    transmit,
+                    frame,
+                    verbosity,
+                };
+                if more_data_follows {
+                    self.kitty_img.accumulator.push(img);
+                } else {
+                    self.kitty_img_inner(img)?;
                 }
             }
             KittyImage::ComposeFrame { frame, verbosity } => {
@@ -853,27 +868,19 @@ impl TerminalState {
             Ok(img)
         } else {
             let mut data = vec![];
-            let mut trans;
-            let place;
             let final_verbosity = img.verbosity();
 
             self.kitty_img.accumulator.push(img);
 
             let mut empty_data = KittyImageData::Direct(String::new());
-            match self.kitty_img.accumulator.remove(0) {
-                KittyImage::TransmitData { transmit, .. } => {
-                    trans = transmit;
-                    place = None;
-                    std::mem::swap(&mut empty_data, &mut trans.data);
-                }
-                KittyImage::TransmitDataAndDisplay {
-                    transmit,
-                    placement,
-                    ..
-                } => {
-                    place = Some(placement);
-                    trans = transmit;
-                    std::mem::swap(&mut empty_data, &mut trans.data);
+            // The first chunk says what the whole transmission is for; the
+            // ones after it only add data.
+            let mut first = self.kitty_img.accumulator.remove(0);
+            match &mut first {
+                KittyImage::TransmitData { transmit, .. }
+                | KittyImage::TransmitDataAndDisplay { transmit, .. }
+                | KittyImage::TransmitFrame { transmit, .. } => {
+                    std::mem::swap(&mut empty_data, &mut transmit.data);
                 }
                 _ => unreachable!(),
             }
@@ -882,7 +889,8 @@ impl TerminalState {
             for item in self.kitty_img.accumulator.drain(..) {
                 match item {
                     KittyImage::TransmitData { transmit, .. }
-                    | KittyImage::TransmitDataAndDisplay { transmit, .. } => {
+                    | KittyImage::TransmitDataAndDisplay { transmit, .. }
+                    | KittyImage::TransmitFrame { transmit, .. } => {
                         data.push(transmit.data);
                     }
                     _ => unreachable!(),
@@ -906,20 +914,28 @@ impl TerminalState {
                 }
             }
 
-            trans.data = KittyImageData::DirectBin(b64_decoded);
-
-            if let Some(placement) = place {
-                Ok(KittyImage::TransmitDataAndDisplay {
-                    transmit: trans,
-                    placement,
-                    verbosity: final_verbosity,
-                })
-            } else {
-                Ok(KittyImage::TransmitData {
-                    transmit: trans,
-                    verbosity: final_verbosity,
-                })
+            match &mut first {
+                KittyImage::TransmitData {
+                    transmit,
+                    verbosity,
+                }
+                | KittyImage::TransmitDataAndDisplay {
+                    transmit,
+                    verbosity,
+                    ..
+                }
+                | KittyImage::TransmitFrame {
+                    transmit,
+                    verbosity,
+                    ..
+                } => {
+                    transmit.data = KittyImageData::DirectBin(b64_decoded);
+                    *verbosity = final_verbosity;
+                }
+                _ => unreachable!(),
             }
+
+            Ok(first)
         }
     }
 }

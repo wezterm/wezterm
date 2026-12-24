@@ -124,3 +124,28 @@ fn kitty_frame_edit_keeps_the_stored_hash_current() {
 
     assert_ne!(edited_hash, transmitted_hash);
 }
+
+/// Data larger than one escape sequence may carry is split into chunks with
+/// `m=1`. For a frame transmission only the first chunk holds the size of the
+/// data and the frame to edit, and the edit must wait for the last chunk.
+/// <https://sw.kovidgoyal.net/kitty/graphics-protocol/#transferring-animation-frame-data>
+#[test]
+fn kitty_chunked_frame_edit_is_applied() {
+    let mut term = TestTerm::new(3, 10, 0);
+
+    // a=T: transmit and display, f=32: RGBA, s/v: 2x2 pixels.
+    let seq = format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=1;{}\x1b\\", TINY_RGBA_BASE64);
+    term.print(seq.as_bytes());
+
+    // a=f,r=1: edit frame 1 in place, painting all of it opaque green.
+    term.print("\x1b_Ga=f,i=1,r=1,f=32,s=2,v=2,m=1;AP8A/wD/\x1b\\");
+    term.print("\x1b_Ga=f,m=1;AP8A/wD/\x1b\\");
+    term.print("\x1b_Ga=f,m=0;AP8A/w==\x1b\\");
+
+    match &*first_image(&term).data() {
+        ImageDataType::Rgba8 { data, .. } => {
+            k9::assert_equal!(&data[..], &[0x00, 0xff, 0x00, 0xff].repeat(4)[..]);
+        }
+        other => panic!("expected Rgba8, got {:?}", other),
+    }
+}

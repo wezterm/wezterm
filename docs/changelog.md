@@ -328,6 +328,8 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* Kitty image protocol: animation frames (`a=f`) sent in several chunks were
+  dropped; they are now applied. #8530
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
