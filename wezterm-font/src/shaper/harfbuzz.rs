@@ -8,7 +8,7 @@ use finl_unicode::grapheme_clusters::Graphemes;
 use log::error;
 use ordered_float::NotNan;
 use std::cell::{RefCell, RefMut};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use termwiz::cell::{unicode_column_width, Presentation};
 use wezterm_bidi::Direction;
@@ -82,6 +82,7 @@ struct MetricsKey {
 pub struct HarfbuzzShaper {
     handles: Vec<ParsedFont>,
     fonts: Vec<RefCell<Option<FontPair>>>,
+    failed_fonts: RefCell<HashSet<FallbackIdx>>,
     lib: ftwrap::Library,
     metrics: RefCell<HashMap<MetricsKey, FontMetrics>>,
     features: Vec<harfbuzz::hb_feature_t>,
@@ -134,6 +135,7 @@ impl HarfbuzzShaper {
 
         Ok(Self {
             fonts,
+            failed_fonts: RefCell::new(HashSet::new()),
             handles,
             lib,
             metrics: RefCell::new(HashMap::new()),
@@ -146,58 +148,82 @@ impl HarfbuzzShaper {
         &self,
         font_idx: FallbackIdx,
         dpi: u32,
-    ) -> anyhow::Result<Option<RefMut<'_, FontPair>>> {
-        if font_idx >= self.handles.len() {
-            return Ok(None);
-        }
-        match self.fonts.get(font_idx) {
-            None => Ok(None),
-            Some(opt_pair) => {
-                let mut opt_pair = opt_pair.borrow_mut();
-                if opt_pair.is_none() {
-                    let handle = &self.handles[font_idx];
-                    log::trace!("shaper wants {} {:?}", font_idx, handle);
-                    let face = self.lib.face_from_locator(&handle.handle)?;
+    ) -> anyhow::Result<Option<(FallbackIdx, RefMut<'_, FontPair>)>> {
+        let mut idx = font_idx;
+        loop {
+            if idx >= self.handles.len() {
+                return Ok(None);
+            }
+            if self.failed_fonts.borrow().contains(&idx) {
+                idx += 1;
+                continue;
+            }
+            match self.fonts.get(idx) {
+                None => return Ok(None),
+                Some(opt_pair) => {
+                    let mut opt_pair = opt_pair.borrow_mut();
+                    if opt_pair.is_none() {
+                        let handle = &self.handles[idx];
+                        log::trace!("shaper wants {} {:?}", idx, handle);
+                        let pair = (|| -> anyhow::Result<FontPair> {
+                            let face = self.lib.face_from_locator(&handle.handle)?;
 
-                    let font = if USE_OT_FACE {
-                        harfbuzz::Font::from_locator(&handle.handle)?
-                    } else {
-                        let (load_flags, _) = ftwrap::compute_load_flags_from_config(
-                            handle.freetype_load_flags,
-                            handle.freetype_load_target,
-                            handle.freetype_render_target,
-                            Some(dpi),
-                        );
-                        let mut font = harfbuzz::Font::new(face.face);
-                        font.set_load_flags(load_flags);
-                        font
-                    };
+                            let font = if USE_OT_FACE {
+                                harfbuzz::Font::from_locator(&handle.handle)?
+                            } else {
+                                let (load_flags, _) = ftwrap::compute_load_flags_from_config(
+                                    handle.freetype_load_flags,
+                                    handle.freetype_load_target,
+                                    handle.freetype_render_target,
+                                    Some(dpi),
+                                );
+                                let mut font = harfbuzz::Font::new(face.face);
+                                font.set_load_flags(load_flags);
+                                font
+                            };
 
-                    let features = match &handle.harfbuzz_features {
-                        Some(features) => features
-                            .iter()
-                            .filter_map(|s| harfbuzz::feature_from_string(s).ok())
-                            .collect(),
-                        None => self.features.clone(),
-                    };
+                            let features = match &handle.harfbuzz_features {
+                                Some(features) => features
+                                    .iter()
+                                    .filter_map(|s| harfbuzz::feature_from_string(s).ok())
+                                    .collect(),
+                                None => self.features.clone(),
+                            };
 
-                    *opt_pair = Some(FontPair {
-                        face,
-                        font: RefCell::new(font),
-                        shaped_any: false,
-                        presentation: if handle.assume_emoji_presentation {
-                            Presentation::Emoji
-                        } else {
-                            Presentation::Text
-                        },
-                        features,
-                        last_size_and_dpi: RefCell::new(None),
-                    });
+                            Ok(FontPair {
+                                face,
+                                font: RefCell::new(font),
+                                shaped_any: false,
+                                presentation: if handle.assume_emoji_presentation {
+                                    Presentation::Emoji
+                                } else {
+                                    Presentation::Text
+                                },
+                                features,
+                                last_size_and_dpi: RefCell::new(None),
+                            })
+                        })();
+                        match pair {
+                            Ok(pair) => {
+                                *opt_pair = Some(pair);
+                            }
+                            Err(e) => {
+                                log::warn!(
+                                    "failed to load fallback font idx={idx} {handle:?}: {e:#}; skipping"
+                                );
+                                drop(opt_pair);
+                                self.failed_fonts.borrow_mut().insert(idx);
+                                idx += 1;
+                                continue;
+                            }
+                        }
+                    }
+
+                    return Ok(Some((
+                        idx,
+                        RefMut::map(opt_pair, |opt_pair| opt_pair.as_mut().unwrap()),
+                    )));
                 }
-
-                Ok(Some(RefMut::map(opt_pair, |opt_pair| {
-                    opt_pair.as_mut().unwrap()
-                })))
             }
         }
     }
@@ -242,7 +268,8 @@ impl HarfbuzzShaper {
 
         loop {
             match self.load_fallback(font_idx, dpi).context("load_fallback")? {
-                Some(mut pair) => {
+                Some((loaded_idx, mut pair)) => {
+                    font_idx = loaded_idx;
                     if let Some(p) = presentation {
                         if pair.presentation != p {
                             log::trace!(
@@ -608,9 +635,14 @@ impl FontShaper for HarfbuzzShaper {
     }
 
     fn metrics_for_idx(&self, font_idx: usize, size: f64, dpi: u32) -> anyhow::Result<FontMetrics> {
-        let mut pair = self
+        let (loaded_idx, mut pair) = self
             .load_fallback(font_idx, dpi)?
             .ok_or_else(|| anyhow!("metrics_for_idx: there is no font with idx={font_idx}!?"))?;
+        if loaded_idx != font_idx {
+            return Err(anyhow!(
+                "metrics_for_idx: there is no font with idx={font_idx}!?"
+            ));
+        }
 
         let key = MetricsKey {
             font_idx,
@@ -688,10 +720,11 @@ impl FontShaper for HarfbuzzShaper {
             theoretical_height,
             self.handles
         );
-        while let Ok(Some(mut pair)) = self.load_fallback(metrics_idx, dpi) {
+        while let Ok(Some((loaded_idx, mut pair))) = self.load_fallback(metrics_idx, dpi) {
+            metrics_idx = loaded_idx;
             let selected_size = pair
                 .face
-                .set_font_size(size * self.handles[metrics_idx].scale.unwrap_or(1.), dpi)?;
+                .set_font_size(size * self.handles[loaded_idx].scale.unwrap_or(1.), dpi)?;
             let diff = (theoretical_height - selected_size.height).abs();
             let factor = diff / theoretical_height;
             if factor < 2.0 {
