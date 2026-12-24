@@ -3,6 +3,27 @@ hide:
     - toc
 ---
 
+## Nautilus integration
+
+These steps apply to native WezTerm packages that include the Nautilus
+extension. They do not cover the Flatpak installation.
+
+In GNOME Files (Nautilus), right-click a local folder or the empty space inside
+an open local folder and choose **Open in WezTerm**. WezTerm starts in that
+folder.
+
+If the action is missing, check that your package includes the extension.
+WezTerm's `.deb` and `.rpm` packages install it at
+`/usr/share/nautilus-python/extensions/wezterm-nautilus.py`.
+
+Install the Python extension loader for your distribution:
+
+- Ubuntu: [`python3-nautilus`](https://packages.ubuntu.com/python3-nautilus)
+- Fedora: [`nautilus-python`](https://packages.fedoraproject.org/pkgs/nautilus-python/nautilus-python/)
+- Arch Linux: [`nautilus-python`](https://archlinux.org/packages/extra/x86_64/nautilus-python/)
+
+Quit and reopen Nautilus so it loads the extension.
+
 === "Flatpak"
 
     ## Installing on Linux via Flathub
