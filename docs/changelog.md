@@ -88,6 +88,9 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* [highlight_hard_wrapped_hyperlinks](config/lua/config/highlight_hard_wrapped_hyperlinks.md)
+  option to underline every part of an implicit hyperlink that an application
+  split across lines with hard newlines, not just the line under the mouse.
 * Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
   and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
   Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.
