@@ -22,7 +22,12 @@ There are four fields to the `visual_bell` config option:
 
 If the total fade in and out durations are 0, then there will be no visual bell indication.
 
-The bell color is itself specified in your color settings; if not specified, the text foreground color will be used.
+The bell uses `visual_bell` from the active color palette, or the text
+foreground color if the palette does not specify a bell color. Set
+`config.colors.visual_bell` to customize it. Since version
+`20220903-194523-3bb1ed61`, this setting overrides the bell color from a named
+`color_scheme`; older versions use the named scheme's colors instead. See
+[color palette precedence](../../appearance.md#precedence-of-colors-vs-color_schemes).
 
 The following easing functions are supported:
 
