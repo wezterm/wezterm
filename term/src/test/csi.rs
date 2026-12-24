@@ -401,3 +401,42 @@ fn test_ed_erase_scrollback() {
     term.print("b");
     assert_all_contents(&term, file!(), line!(), &["111", "222", "ab"]);
 }
+
+/// DECANM (DEC private mode 2) selects ANSI mode when set and VT52 mode
+/// when reset.  The terminal starts out in ANSI mode, so DECRQM has to
+/// report the mode as set until an application resets it, and RIS has to
+/// put it back.
+/// <https://github.com/wezterm/wezterm/issues/7460>
+#[test]
+fn test_decanm_reports_ansi_mode_by_default() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut term = TestTerm::with_writer(1, 8, 0, Box::new(ReplyWriter(tx)));
+
+    let query = |term: &mut TestTerm| {
+        term.print("\x1b[?2$p");
+        let mut reply = Vec::new();
+        while !reply.ends_with(b"$y") {
+            let chunk = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("no DECRQM reply");
+            reply.extend_from_slice(&chunk);
+        }
+        String::from_utf8(reply).unwrap()
+    };
+
+    // A new terminal is in ANSI mode
+    k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
+
+    // Resetting the mode is reported
+    term.set_mode("?2", false);
+    k9::assert_equal!(query(&mut term), "\x1b[?2;2$y");
+
+    // Setting it again is reported too
+    term.set_mode("?2", true);
+    k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
+
+    // RIS (full reset) goes back to ANSI mode
+    term.set_mode("?2", false);
+    term.print("\x1bc");
+    k9::assert_equal!(query(&mut term), "\x1b[?2;1$y");
+}

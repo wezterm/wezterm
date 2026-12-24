@@ -691,7 +691,7 @@ impl<'a> Performer<'a> {
                 self.color_map = default_color_map();
                 self.application_cursor_keys = false;
                 self.sixel_display_mode = false;
-                self.dec_ansi_mode = false;
+                self.dec_ansi_mode = true;
                 self.application_keypad = false;
                 self.bracketed_paste = false;
                 self.focus_tracking = false;
