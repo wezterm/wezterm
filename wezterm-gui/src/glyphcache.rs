@@ -5,7 +5,7 @@ use crate::termwindow::render::paint::AllowImage;
 use ::window::bitmaps::atlas::{Atlas, OutOfTextureSpace, Sprite};
 use ::window::bitmaps::{BitmapImage, Image, ImageTexture, Texture2d};
 use ::window::color::SrgbaPixel;
-use ::window::{Point, Rect};
+use ::window::{Point, Rect, Size};
 use anyhow::Context;
 use config::{AllowSquareGlyphOverflow, TextStyle};
 use euclid::num::Zero;
@@ -71,13 +71,25 @@ pub struct SizedBlockKey {
     pub size: CellMetricKey,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlyphRenderOptions {
+    pub num_cells: u8,
+    pub followed_by_space: bool,
+    pub scale: Option<GlyphRenderScale>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GlyphRenderScale {
+    pub factor: NotNan<f64>,
+    pub has_space_to_right: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub font_idx: usize,
     pub glyph_pos: u32,
-    pub num_cells: u8,
+    pub options: GlyphRenderOptions,
     pub style: TextStyle,
-    pub followed_by_space: bool,
     pub metric: CellMetricKey,
     pub id: LoadedFontId,
 }
@@ -91,9 +103,8 @@ pub struct GlyphKey {
 pub struct BorrowedGlyphKey<'a> {
     pub font_idx: usize,
     pub glyph_pos: u32,
-    pub num_cells: u8,
+    pub options: GlyphRenderOptions,
     pub style: &'a TextStyle,
-    pub followed_by_space: bool,
     pub metric: CellMetricKey,
     pub id: LoadedFontId,
 }
@@ -103,9 +114,8 @@ impl<'a> BorrowedGlyphKey<'a> {
         GlyphKey {
             font_idx: self.font_idx,
             glyph_pos: self.glyph_pos,
-            num_cells: self.num_cells,
+            options: self.options,
             style: self.style.clone(),
-            followed_by_space: self.followed_by_space,
             metric: self.metric,
             id: self.id,
         }
@@ -121,9 +131,8 @@ impl GlyphKeyTrait for GlyphKey {
         BorrowedGlyphKey {
             font_idx: self.font_idx,
             glyph_pos: self.glyph_pos,
-            num_cells: self.num_cells,
+            options: self.options,
             style: &self.style,
-            followed_by_space: self.followed_by_space,
             metric: self.metric,
             id: self.id,
         }
@@ -182,6 +191,149 @@ impl std::fmt::Debug for CachedGlyph {
             .field("scale", &self.scale)
             .field("texture", &self.texture)
             .finish()
+    }
+}
+
+fn scaled_glyph_rect(
+    size: Size,
+    origin: euclid::default::Point2D<f64>,
+    available: Size,
+    requested: f64,
+) -> Option<Rect> {
+    if available.width < 1 || available.height < 1 {
+        return None;
+    }
+
+    let (width, height) = (size.width as f64, size.height as f64);
+    let (max_width, max_height) = (available.width as f64, available.height as f64);
+    let factor = requested.min(max_width / width).min(max_height / height);
+    // Keep an already oversized glyph at its ordinary size if we can't enlarge it.
+    if requested > 1.0 && factor <= 1.0 {
+        return None;
+    }
+
+    let new_width = (width * factor).round().clamp(1.0, max_width);
+    let new_height = (height * factor).round().clamp(1.0, max_height);
+    let new_size = Size::new(new_width as isize, new_height as isize);
+    if new_size == size {
+        return None;
+    }
+
+    // Preserve the ink's horizontal center and its bottom when they fit.
+    // Keep the visual origin on a pixel boundary for cursor and selection slicing.
+    let x = (origin.x + (width - new_width) * 0.5)
+        .round()
+        .clamp(0.0, max_width - new_width);
+    let y = (origin.y + height - new_height)
+        .round()
+        .clamp(0.0, max_height - new_height);
+    Some(Rect::new(Point::new(x as isize, y as isize), new_size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wezterm_font::shaper::Direction;
+
+    #[test]
+    fn scaled_glyph_respects_available_space() {
+        let origin = euclid::point2(2.5, 4.0);
+        let available = Size::new(15, 22);
+        let size = Size::new(8, 10);
+
+        assert_eq!(
+            scaled_glyph_rect(size, origin, available, f64::MAX),
+            Some(Rect::new(Point::new(0, 0), Size::new(15, 19)))
+        );
+        assert_eq!(
+            scaled_glyph_rect(size, origin, available, f64::MIN_POSITIVE),
+            Some(Rect::new(Point::new(6, 13), Size::new(1, 1)))
+        );
+        // An enlargement must not shrink a glyph that already exceeds the cell.
+        assert_eq!(
+            scaled_glyph_rect(Size::new(16, 10), origin, available, 1.5),
+            None
+        );
+    }
+
+    #[test]
+    fn atlas_keeps_glyph_scale_variants_separate() {
+        let fonts = Rc::new(
+            FontConfiguration::new(Some(config::ConfigHandle::default_config()), 96).unwrap(),
+        );
+        let style = &fonts.config().font;
+        let font = fonts.default_font().unwrap();
+        let metrics = RenderMetrics::new(&fonts).unwrap();
+        let infos = font
+            .shape(
+                "\u{f17c} ",
+                || {},
+                |_| {},
+                None,
+                Direction::LeftToRight,
+                None,
+                None,
+            )
+            .unwrap();
+        let info = &infos[0];
+        assert_eq!(info.only_char, Some('\u{f17c}'));
+        let ordinary = GlyphRenderOptions {
+            num_cells: info.num_cells,
+            followed_by_space: true,
+            scale: None,
+        };
+        let smaller = GlyphRenderOptions {
+            scale: Some(GlyphRenderScale {
+                factor: NotNan::new(0.65).unwrap(),
+                has_space_to_right: true,
+            }),
+            ..ordinary
+        };
+
+        // Both entries use the same font and glyph index. The first entry
+        // inserted must not determine the size returned for the other.
+        for order in [[ordinary, smaller], [smaller, ordinary]] {
+            let mut atlas = GlyphCache::new_in_memory(&fonts, 128).unwrap();
+            for options in order {
+                atlas
+                    .cached_glyph(info, style, &font, &metrics, options)
+                    .unwrap();
+            }
+            let original = atlas
+                .cached_glyph(info, style, &font, &metrics, ordinary)
+                .unwrap();
+            let resized = atlas
+                .cached_glyph(info, style, &font, &metrics, smaller)
+                .unwrap();
+            let resized_texture = resized.texture.as_ref().unwrap();
+            assert!(
+                resized_texture.coords.height()
+                    < original.texture.as_ref().unwrap().coords.height()
+            );
+            assert_eq!(resized.x_advance, original.x_advance);
+            assert_eq!(atlas.glyph_cache.len(), 2);
+            assert!(Rc::ptr_eq(
+                &resized,
+                &atlas
+                    .cached_glyph(info, style, &font, &metrics, smaller)
+                    .unwrap()
+            ));
+
+            let x = (resized.x_offset + resized.bearing_x).get();
+            let y = metrics.cell_size.height as f64 + metrics.descender.get()
+                - (resized.y_offset + resized.bearing_y).get();
+            assert_eq!(x.fract(), 0.0);
+            assert!(
+                x >= 0.0
+                    && x + resized_texture.coords.width() as f64
+                        <= 2.0 * metrics.cell_size.width as f64
+            );
+            assert!(
+                y >= 0.0
+                    && y + resized_texture.coords.height() as f64
+                        <= metrics.cell_size.height as f64
+            );
+        }
     }
 }
 
@@ -631,17 +783,15 @@ impl GlyphCache {
         &mut self,
         info: &GlyphInfo,
         style: &TextStyle,
-        followed_by_space: bool,
         font: &Rc<LoadedFont>,
         metrics: &RenderMetrics,
-        num_cells: u8,
+        options: GlyphRenderOptions,
     ) -> anyhow::Result<Rc<CachedGlyph>> {
         let key = BorrowedGlyphKey {
             font_idx: info.font_idx,
             glyph_pos: info.glyph_pos,
-            num_cells: num_cells,
+            options,
             style,
-            followed_by_space,
             metric: metrics.into(),
             id: font.id(),
         };
@@ -652,7 +802,7 @@ impl GlyphCache {
         }
         metrics::histogram!("glyph_cache.glyph_cache.miss.rate").record(1.);
 
-        let glyph = match self.load_glyph(info, font, followed_by_space, num_cells) {
+        let glyph = match self.load_glyph(info, font, metrics, options) {
             Ok(g) => g,
             Err(err) => {
                 if err
@@ -703,8 +853,8 @@ impl GlyphCache {
         &mut self,
         info: &GlyphInfo,
         font: &Rc<LoadedFont>,
-        followed_by_space: bool,
-        num_cells: u8,
+        metrics: &RenderMetrics,
+        options: GlyphRenderOptions,
     ) -> anyhow::Result<Rc<CachedGlyph>> {
         let base_metrics;
         let idx_metrics;
@@ -730,7 +880,7 @@ impl GlyphCache {
             match self.fonts.config().allow_square_glyphs_to_overflow_width {
                 AllowSquareGlyphOverflow::Never => false,
                 AllowSquareGlyphOverflow::Always => true,
-                AllowSquareGlyphOverflow::WhenFollowedBySpace => followed_by_space,
+                AllowSquareGlyphOverflow::WhenFollowedBySpace => options.followed_by_space,
             }
         } else {
             false
@@ -740,7 +890,7 @@ impl GlyphCache {
         // can happen somehow; see <https://github.com/wezterm/wezterm/issues/1042>
         // so let's treat 0 cells as 1 cell so that we don't try to divide by
         // zero below.
-        let num_cells = num_cells.max(1) as f64;
+        let num_cells = options.num_cells.max(1) as f64;
 
         // Maximum width allowed for this glyph based on its unicode width and
         // the dimensions of a cell
@@ -840,11 +990,11 @@ impl GlyphCache {
                 &glyph.data,
             );
 
-            let bearing_x = glyph.bearing_x * scale * metrics_only_scale;
+            let mut bearing_x = glyph.bearing_x * scale * metrics_only_scale;
             // No metrics_only_scale adjustment to bearing_y is needed because
             // the value comes from the rasterized glyph and not from the
             // shaper stage.
-            let bearing_y = descender_adjust + (glyph.bearing_y * scale);
+            let mut bearing_y = descender_adjust + (glyph.bearing_y * scale);
             let x_offset = info.x_offset * scale * metrics_only_scale;
             let y_offset = info.y_offset * scale * metrics_only_scale;
             let x_advance = info.x_advance * scale * metrics_only_scale;
@@ -854,7 +1004,31 @@ impl GlyphCache {
                  x_offset={x_offset:?} y_offset={y_offset:?} x_advance={x_advance:?}"
             );
 
-            let (scale, raw_im) = if scale != 1.0 {
+            let baseline = metrics.cell_size.height as f64 + metrics.descender.get();
+            let scaled_rect = options.scale.and_then(|requested| {
+                let cells = options.num_cells.max(1) as isize
+                    + isize::from(allow_width_overflow && requested.has_space_to_right);
+                let available =
+                    Size::new(metrics.cell_size.width * cells, metrics.cell_size.height);
+                // Use the ordinary fitted size, but resize the original raster just once.
+                let size = Size::new(
+                    (glyph.width as f64 * scale) as isize,
+                    (glyph.height as f64 * scale) as isize,
+                );
+                let origin = euclid::point2(
+                    (x_offset + bearing_x).get(),
+                    baseline - (y_offset + bearing_y).get(),
+                );
+                scaled_glyph_rect(size, origin, available, requested.factor.into_inner())
+            });
+            let (scale, raw_im) = if let Some(rect) = scaled_rect {
+                bearing_x = PixelLength::new(rect.origin.x as f64) - x_offset;
+                bearing_y = PixelLength::new(baseline - rect.origin.y as f64) - y_offset;
+                (
+                    1.0,
+                    raw_im.resize(rect.width() as usize, rect.height() as usize),
+                )
+            } else if scale != 1.0 {
                 log::trace!(
                     "physically scaling {:?} by {} bcos {}x{} > {:?}x{:?}. aspect={}",
                     info,

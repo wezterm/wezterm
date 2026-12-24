@@ -1,6 +1,6 @@
 use crate::colorease::ColorEase;
 use crate::customglyph::{BlockKey, *};
-use crate::glyphcache::{CachedGlyph, GlyphCache};
+use crate::glyphcache::{CachedGlyph, GlyphCache, GlyphRenderOptions, GlyphRenderScale};
 use crate::quad::{
     HeapQuadAllocator, QuadAllocator, QuadImpl, QuadTrait, TripleLayerQuadAllocator,
     TripleLayerQuadAllocatorTrait,
@@ -89,6 +89,7 @@ pub struct LineToElementParams<'a> {
     pub palette: &'a ColorPalette,
     pub window_is_transparent: bool,
     pub reverse_video: bool,
+    pub apply_glyph_scales: bool,
     pub shape_key: &'a Option<LineToEleShapeCacheKey>,
 }
 
@@ -405,7 +406,8 @@ impl crate::TermWindow {
         let fa_lock = "\u{f023}";
         let line = Line::from_text(fa_lock, attrs, 0, None);
         let cluster = line.cluster(None);
-        let shape_info = self.cached_cluster_shape(style, &cluster[0], gl_state, font, metrics)?;
+        let shape_info =
+            self.cached_cluster_shape(style, &cluster[0], gl_state, font, metrics, false)?;
         Ok(Rc::clone(&shape_info[0].glyph))
     }
 
@@ -756,10 +758,10 @@ impl crate::TermWindow {
         infos: &[GlyphInfo],
         font: &Rc<LoadedFont>,
         metrics: &RenderMetrics,
+        glyph_scale_text: Option<&str>,
     ) -> anyhow::Result<Vec<Rc<CachedGlyph>>> {
         let mut glyphs = Vec::with_capacity(infos.len());
-        let mut iter = infos.iter().peekable();
-        while let Some(info) = iter.next() {
+        for (index, info) in infos.iter().enumerate() {
             if self.config.custom_block_glyphs {
                 if info.only_char.and_then(BlockKey::from_char).is_some() {
                     // Don't bother rendering the glyph from the font, as it can
@@ -780,18 +782,40 @@ impl crate::TermWindow {
                 }
             }
 
-            let followed_by_space = match iter.peek() {
-                Some(next_info) => next_info.is_space,
-                None => false,
-            };
+            let next = infos.get(index + 1);
+            let scale = glyph_scale_text.and_then(|text| {
+                let codepoint = info.only_char?;
+                let &factor = self.config.glyph_scales.get(&codepoint)?;
+                if factor == 1.0
+                    || info.glyph_pos == 0
+                    || info.num_cells == 0
+                    || !text
+                        .get(info.cluster as usize..)
+                        .is_some_and(|tail| tail.starts_with(codepoint))
+                    || next.is_some_and(|glyph| glyph.cluster == info.cluster)
+                    || infos[..index]
+                        .last()
+                        .is_some_and(|glyph| glyph.cluster == info.cluster)
+                {
+                    return None;
+                }
+                Some(GlyphRenderScale {
+                    factor: NotNan::new(factor).ok()?,
+                    has_space_to_right: next
+                        .is_some_and(|glyph| glyph.is_space && glyph.num_cells == 1),
+                })
+            });
 
             glyphs.push(glyph_cache.cached_glyph(
                 info,
-                &style,
-                followed_by_space,
+                style,
                 font,
                 metrics,
-                info.num_cells,
+                GlyphRenderOptions {
+                    num_cells: info.num_cells,
+                    followed_by_space: next.is_some_and(|glyph| glyph.is_space),
+                    scale,
+                },
             )?);
         }
         Ok(glyphs)
@@ -805,11 +829,21 @@ impl crate::TermWindow {
         gl_state: &RenderState,
         font: Option<&Rc<LoadedFont>>,
         metrics: &RenderMetrics,
+        apply_glyph_scales: bool,
     ) -> anyhow::Result<Rc<Vec<ShapedInfo>>> {
         let shape_resolve_start = Instant::now();
+        let glyph_scale_layout = (apply_glyph_scales
+            && cluster.text.chars().any(|c| {
+                self.config
+                    .glyph_scales
+                    .get(&c)
+                    .is_some_and(|&factor| factor != 1.0)
+            }))
+        .then(|| GlyphScaleLayout::new(cluster));
         let key = BorrowedShapeCacheKey {
             style,
             text: &cluster.text,
+            glyph_scale_layout: glyph_scale_layout.as_ref(),
         };
         let glyph_info = match self.lookup_cached_shape(&key) {
             Some(Ok(info)) => info,
@@ -839,6 +873,9 @@ impl crate::TermWindow {
                             &info,
                             &font,
                             metrics,
+                            glyph_scale_layout
+                                .is_some()
+                                .then_some(cluster.text.as_str()),
                         )?;
                         let shaped = Rc::new(ShapedInfo::process(&info, &glyphs));
 
