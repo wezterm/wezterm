@@ -410,6 +410,15 @@ async fn async_run_terminal_gui(
     opts: StartCommand,
     should_publish: bool,
 ) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    let cmd = match (cmd, ::window::Connection::take_startup_dir().await) {
+        (None, Some(dir)) => {
+            let config = config::configuration();
+            Some(config.build_prog(None, config.default_prog.as_ref(), Some(&dir.into()))?)
+        }
+        (cmd, _) => cmd,
+    };
+
     let unix_socket_path =
         config::RUNTIME_DIR.join(format!("gui-sock-{}", unsafe { libc::getpid() }));
     std::env::set_var("WEZTERM_UNIX_SOCKET", unix_socket_path.clone());
