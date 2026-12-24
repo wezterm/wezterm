@@ -2230,6 +2230,34 @@ impl TerminalState {
         }
     }
 
+    /// Scroll the visible lines (up to and including the last non-blank
+    /// one) into the scrollback, leaving a blank screen behind.
+    /// Trailing blank lines are not pushed so that the scrollback doesn't
+    /// fill with empty rows.
+    fn push_screen_to_scrollback(&mut self) {
+        let seqno = self.seqno;
+        let blank_attr = self.pen.clone_sgr_only();
+        let bidi_mode = self.get_bidi_mode();
+        let rows = self.screen().physical_rows;
+        let screen = self.screen();
+        let first = screen.phys_row(0);
+        let used = screen
+            .lines_in_phys_range(first..first + rows)
+            .iter()
+            .rposition(|line| !line.is_whitespace())
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        if used > 0 {
+            self.screen_mut().scroll_up(
+                &(0..rows as VisibleRowIndex),
+                used,
+                seqno,
+                blank_attr,
+                bidi_mode,
+            );
+        }
+    }
+
     fn erase_in_display(&mut self, erase: EraseInDisplay) {
         let seqno = self.seqno;
         let cy = self.cursor.y;
@@ -2245,7 +2273,12 @@ impl TerminalState {
                 self.perform_csi_edit(Edit::EraseInLine(EraseInLine::EraseToStartOfLine));
                 0..cy
             }
-            EraseInDisplay::EraseDisplay => 0..rows,
+            EraseInDisplay::EraseDisplay => {
+                if self.config.erase_display_to_scrollback() && !self.is_alt_screen_active() {
+                    self.push_screen_to_scrollback();
+                }
+                0..rows
+            }
             EraseInDisplay::EraseScrollback => {
                 self.screen_mut().erase_scrollback();
                 return;

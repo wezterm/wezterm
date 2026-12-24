@@ -46,6 +46,7 @@ struct TestTerm {
 #[derive(Debug)]
 struct TestTermConfig {
     scrollback: usize,
+    erase_display_to_scrollback: bool,
 }
 impl TerminalConfiguration for TestTermConfig {
     fn scrollback_size(&self) -> usize {
@@ -59,10 +60,23 @@ impl TerminalConfiguration for TestTermConfig {
     fn enable_kitty_graphics(&self) -> bool {
         true
     }
+
+    fn erase_display_to_scrollback(&self) -> bool {
+        self.erase_display_to_scrollback
+    }
 }
 
 impl TestTerm {
     fn new(height: usize, width: usize, scrollback: usize) -> Self {
+        Self::new_with_config(height, width, scrollback, false)
+    }
+
+    fn new_with_config(
+        height: usize,
+        width: usize,
+        scrollback: usize,
+        erase_display_to_scrollback: bool,
+    ) -> Self {
         let _ = env_logger::Builder::new()
             .is_test(true)
             .filter_level(log::LevelFilter::Trace)
@@ -76,7 +90,10 @@ impl TestTerm {
                 pixel_height: height * 16,
                 dpi: 0,
             },
-            Arc::new(TestTermConfig { scrollback }),
+            Arc::new(TestTermConfig {
+                scrollback,
+                erase_display_to_scrollback,
+            }),
             "WezTerm",
             "O_o",
             Box::new(Vec::new()),
@@ -497,6 +514,47 @@ fn issue_1161() {
             "x\u{3000}x",
         ],
     );
+}
+
+/// ED 2 (`CSI 2 J`) discards the screen by default, matching xterm.
+#[test]
+fn erase_display_discards_by_default() {
+    let mut term = TestTerm::new(3, 5, 10);
+    term.print("one\r\ntwo\r\nthree");
+    term.erase_in_display(EraseInDisplay::EraseDisplay);
+    assert_all_contents(&term, file!(), line!(), &["     ", "     ", "     "]);
+}
+
+/// With `erase_display_to_scrollback`, ED 2 moves the visible lines
+/// (but not trailing blank ones) into the scrollback.
+#[test]
+fn erase_display_to_scrollback() {
+    let mut term = TestTerm::new_with_config(4, 5, 10, true);
+    term.print("one\r\ntwo\r\nthree");
+    term.erase_in_display(EraseInDisplay::EraseDisplay);
+    assert_all_contents(
+        &term,
+        file!(),
+        line!(),
+        &["one", "two", "three", "", "", "", ""],
+    );
+    assert_visible_contents(&term, file!(), line!(), &["", "", "", ""]);
+
+    // Clearing an already blank screen must not add blank lines.
+    term.erase_in_display(EraseInDisplay::EraseDisplay);
+    assert_eq!(term.screen().scrollback_rows(), 7);
+}
+
+/// The alternate screen has no scrollback, so ED 2 there must just clear.
+#[test]
+fn erase_display_to_scrollback_ignores_alt_screen() {
+    let mut term = TestTerm::new_with_config(3, 5, 10, true);
+    term.print("main\r\n");
+    term.print("\x1b[?1049h");
+    term.print("alt");
+    term.erase_in_display(EraseInDisplay::EraseDisplay);
+    term.print("\x1b[?1049l");
+    assert_all_contents(&term, file!(), line!(), &["main", "", ""]);
 }
 
 #[test]
