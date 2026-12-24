@@ -400,6 +400,14 @@ impl SessionInner {
 
         sock.connect(&addr.into())
             .with_context(|| format!("Connecting to {hostname}:{port} ({addr:?})"))?;
+        // Disable Nagle's algorithm, as OpenSSH does for interactive
+        // sessions.  Interactive traffic is many small writes, and with
+        // Nagle a small segment waits until the previous one is
+        // acknowledged: a mux client that polls while a key is typed
+        // would pay a whole extra round trip per key on a WAN link.
+        sock.set_nodelay(true).with_context(|| {
+            format!("setting TCP_NODELAY on the connection to {hostname}:{port}")
+        })?;
         Ok((sock, None))
     }
 
