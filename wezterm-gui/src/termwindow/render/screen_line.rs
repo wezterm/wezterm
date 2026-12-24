@@ -7,7 +7,7 @@ use crate::termwindow::render::{
 use crate::termwindow::LineToElementShapeItem;
 use ::window::DeadKeyStatus;
 use anyhow::Context;
-use config::{HsbTransform, TextStyle};
+use config::HsbTransform;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
@@ -386,7 +386,7 @@ impl crate::TermWindow {
 
                     let glyph = self
                         .resolve_lock_glyph(
-                            &TextStyle::default(),
+                            &params.config.font,
                             &attrs,
                             params.font.as_ref(),
                             gl_state,
