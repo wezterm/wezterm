@@ -408,4 +408,12 @@ impl WindowOps for Window {
             Self::Wayland(w) => w.set_clipboard(clipboard, text),
         }
     }
+
+    async fn request_activation_token(&self) -> Option<String> {
+        match self {
+            Self::X11(x) => x.request_activation_token().await,
+            #[cfg(feature = "wayland")]
+            Self::Wayland(w) => w.request_activation_token().await,
+        }
+    }
 }

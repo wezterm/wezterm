@@ -39,11 +39,16 @@ use wayland_client::protocol::wl_callback::WlCallback;
 use wayland_client::protocol::wl_keyboard::{Event as WlKeyboardEvent, KeyState};
 use wayland_client::protocol::wl_pointer::{ButtonState, WlPointer};
 use wayland_client::protocol::wl_region::WlRegion;
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection as WConnection, Dispatch, Proxy, QueueHandle};
 use wayland_egl::{is_available as egl_is_available, WlEglSurface};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager;
 use wezterm_font::FontConfiguration;
@@ -333,6 +338,7 @@ impl WaylandWindow {
             wegl_surface: None,
             gl_state: None,
             ext_background_effect_surface: None,
+            last_press_serial: None,
         }));
 
         let window_handle = Window::Wayland(WaylandWindow(window_id));
@@ -526,6 +532,36 @@ impl WindowOps for WaylandWindow {
             Ok(())
         });
     }
+
+    async fn request_activation_token(&self) -> Option<String> {
+        let (tx, rx) = async_channel::bounded(1);
+        WaylandConnection::with_window_inner(self.0, move |inner| {
+            inner.request_activation_token(tx);
+            Ok(())
+        });
+        await_activation_token(rx, ACTIVATION_TOKEN_TIMEOUT).await
+    }
+}
+
+const ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub(super) struct ActivationTokenData {
+    pub(super) sender: async_channel::Sender<String>,
+}
+
+async fn await_activation_token(
+    rx: async_channel::Receiver<String>,
+    timeout: Duration,
+) -> Option<String> {
+    futures_lite::future::or(
+        async move { rx.recv().await.ok().filter(|token| !token.is_empty()) },
+        async move {
+            Timer::after(timeout).await;
+            log::debug!("timed out waiting for xdg-activation-v1 token");
+            None
+        },
+    )
+    .await
 }
 #[derive(Default, Clone, Debug)]
 pub(crate) struct PendingEvent {
@@ -610,6 +646,7 @@ pub struct WaylandWindowInner {
     wegl_surface: Option<WlEglSurface>,
     gl_state: Option<Rc<glium::backend::Context>>,
     ext_background_effect_surface: Option<ExtBackgroundEffectSurfaceV1>,
+    pub(super) last_press_serial: Option<(WlSeat, u32)>,
 }
 
 impl WaylandWindowInner {
@@ -1343,6 +1380,30 @@ impl WaylandWindowInner {
             log::warn!("window bg: blur wanted but no provider available");
         }
     }
+
+    fn request_activation_token(&self, sender: async_channel::Sender<String>) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let conn = WaylandConnection::get().unwrap().wayland();
+        let qh = conn.event_queue.borrow().handle();
+        let state = conn.wayland_state.borrow();
+        let Some(activation) = state.xdg_activation.as_ref() else {
+            log::debug!("compositor does not support xdg-activation-v1");
+            return;
+        };
+        let token = activation.get_activation_token(&qh, ActivationTokenData { sender });
+        if let Some((seat, serial)) = self
+            .last_press_serial
+            .as_ref()
+            .filter(|(seat, _)| seat.is_alive())
+        {
+            token.set_serial(*serial, seat);
+        }
+        token.set_surface(window.wl_surface());
+        // Omit set_app_id because the protocol defines it as the target app, which is unknown.
+        token.commit();
+    }
 }
 
 impl WaylandState {
@@ -1570,6 +1631,36 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, GlobalData> for WaylandState {
     }
 }
 
+impl Dispatch<XdgActivationV1, GlobalData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgActivationV1,
+        _event: <XdgActivationV1 as Proxy>::Event,
+        _data: &GlobalData,
+        _conn: &WConnection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+// SCTK 0.19.2's ActivationState omits destroy() on Done; destroy explicitly so tokens do not
+// leak (if a compositor never sends done, the proxy stays alive until disconnect).
+impl Dispatch<XdgActivationTokenV1, ActivationTokenData> for WaylandState {
+    fn event(
+        _state: &mut Self,
+        proxy: &XdgActivationTokenV1,
+        event: <XdgActivationTokenV1 as Proxy>::Event,
+        data: &ActivationTokenData,
+        _conn: &WConnection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            proxy.destroy();
+            let _ = data.sender.try_send(token);
+        }
+    }
+}
+
 /// User-data attached to each [`WlSurface`] via [`smithay_client_toolkit`].
 ///
 /// Associates a surface with its owning window ID, allowing lookups
@@ -1639,5 +1730,95 @@ impl HasWindowHandle for WaylandWindow {
         let inner = handle.borrow();
         let handle = inner.window_handle()?;
         unsafe { Ok(WindowHandle::borrow_raw(handle.as_raw())) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::time::{Duration, Instant};
+
+    use futures_lite::future::block_on;
+
+    use super::await_activation_token;
+
+    struct FlagWaker(AtomicBool);
+
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    // Verify a non-empty token delivered before timeout resolves as Some(token).
+    #[test]
+    fn await_activation_token_returns_non_empty_token() {
+        let (tx, rx) = async_channel::bounded(1);
+        let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = Box::pin(await_activation_token(rx, Duration::from_secs(60)));
+
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(!flag.0.load(Ordering::SeqCst));
+
+        tx.try_send("tok-123".to_string()).unwrap();
+        assert!(flag.0.load(Ordering::SeqCst));
+        assert_eq!(
+            fut.as_mut().poll(&mut cx),
+            Poll::Ready(Some("tok-123".to_string()))
+        );
+    }
+
+    // Verify an empty token string is rejected and resolves to None.
+    #[test]
+    fn await_activation_token_rejects_empty_token() {
+        let (tx, rx) = async_channel::bounded(1);
+        let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = Box::pin(await_activation_token(rx, Duration::from_secs(60)));
+
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(!flag.0.load(Ordering::SeqCst));
+
+        tx.try_send(String::new()).unwrap();
+        assert!(flag.0.load(Ordering::SeqCst));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+
+    // Verify dropping the sender wakes a parked waiter and resolves to None.
+    #[test]
+    fn await_activation_token_wakes_parked_waiter_when_sender_dropped() {
+        let (tx, rx) = async_channel::bounded(1);
+        let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = Box::pin(await_activation_token(rx, Duration::from_secs(60)));
+
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert!(!flag.0.load(Ordering::SeqCst));
+
+        drop(tx);
+        assert!(flag.0.load(Ordering::SeqCst));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+
+    // Verify waiting returns None once the deadline expires while the sender remains open.
+    #[test]
+    fn await_activation_token_times_out_when_sender_stays_open() {
+        let (_tx, rx) = async_channel::bounded(1);
+        let timeout = Duration::from_millis(20);
+        let start = Instant::now();
+        let token = block_on(await_activation_token(rx, timeout));
+        assert_eq!(token, None);
+        assert!(start.elapsed() >= timeout);
     }
 }

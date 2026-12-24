@@ -342,6 +342,12 @@ pub trait WindowOps {
     ) -> anyhow::Result<Option<os::parameters::Parameters>> {
         Ok(None)
     }
+
+    /// Request an activation token (such as `xdg-activation-v1` on Wayland)
+    /// so that an external application launched by this window can take focus.
+    async fn request_activation_token(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default)]

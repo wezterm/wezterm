@@ -1,6 +1,9 @@
 use std::borrow::BorrowMut;
 
-use wayland_client::protocol::wl_keyboard::{Event as WlKeyboardEvent, KeymapFormat, WlKeyboard};
+use wayland_client::protocol::wl_keyboard::{
+    Event as WlKeyboardEvent, KeyState, KeymapFormat, WlKeyboard,
+};
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Dispatch, Proxy};
 use xkbcommon::xkb;
 use xkbcommon::xkb::CONTEXT_NO_FLAGS;
@@ -16,7 +19,7 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
         state: &mut WaylandState,
         keyboard: &WlKeyboard,
         event: <WlKeyboard as wayland_client::Proxy>::Event,
-        _data: &KeyboardData,
+        data: &KeyboardData,
         _conn: &wayland_client::Connection,
         _qhandle: &wayland_client::QueueHandle<WaylandState>,
     ) {
@@ -109,10 +112,22 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
             return;
         };
         let mut inner = win.as_ref().borrow_mut();
+        if let WlKeyboardEvent::Key {
+            serial,
+            state: key_state,
+            ..
+        } = &event
+        {
+            if matches!(key_state.into_result(), Ok(KeyState::Pressed)) {
+                inner.last_press_serial = Some((data.seat.clone(), *serial));
+            }
+        }
         let mapper = state.keyboard_mapper.borrow_mut();
         let mapper = mapper.as_mut().expect("no keymap");
         inner.keyboard_event(mapper, event);
     }
 }
 
-pub(super) struct KeyboardData {}
+pub(super) struct KeyboardData {
+    pub(super) seat: WlSeat,
+}

@@ -2,9 +2,15 @@
 // Copyright © 2015 Sebastian Thiel
 // <https://github.com/Byron/open-rs>
 
+/// Launch the default URL handler with extra environment variables.
+/// Omitted on Windows because `ShellExecuteW` accepts no per-launch environment block.
 #[cfg(not(windows))]
-pub fn open_url(url: &str) {
+pub fn open_url_with_env(url: &str, env: &[(&str, &str)]) {
     let url = url.to_string();
+    let env: Vec<(String, String)> = env
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         let candidates: &[&[&str]] = &[&["/usr/bin/open", &url]];
@@ -21,6 +27,7 @@ pub fn open_url(url: &str) {
         for candidate in candidates {
             let mut cmd = std::process::Command::new(candidate[0]);
             cmd.args(&candidate[1..]);
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
 
             if let Ok(status) = cmd.status() {
                 if status.success() {
@@ -29,6 +36,11 @@ pub fn open_url(url: &str) {
             }
         }
     });
+}
+
+#[cfg(not(windows))]
+pub fn open_url(url: &str) {
+    open_url_with_env(url, &[]);
 }
 
 #[cfg(not(windows))]

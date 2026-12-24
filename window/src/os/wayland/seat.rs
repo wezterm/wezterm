@@ -28,7 +28,7 @@ impl SeatHandler for WaylandState {
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {
                 log::trace!("Setting keyboard capability");
-                let keyboard = seat.get_keyboard(qh, KeyboardData {});
+                let keyboard = seat.get_keyboard(qh, KeyboardData { seat: seat.clone() });
                 self.keyboard = Some(keyboard.clone());
 
                 if let Some(text_input) = &self.text_input {

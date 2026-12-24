@@ -33,6 +33,7 @@ use wayland_client::{delegate_dispatch, Connection, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager;
 
 use crate::x11::KeyboardWithFallback;
@@ -92,6 +93,7 @@ pub(super) struct WaylandState {
     pub(super) kde_blur_manager: Option<OrgKdeKwinBlurManager>,
     pub(super) ext_background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
     pub(super) ext_background_effect_can_blur: bool,
+    pub(super) xdg_activation: Option<XdgActivationV1>,
 }
 
 impl WaylandState {
@@ -107,6 +109,7 @@ impl WaylandState {
             globals.bind(qh, 1..=1, GlobalData).ok();
         let ext_background_effect_manager: Option<ExtBackgroundEffectManagerV1> =
             globals.bind(qh, 1..=1, GlobalData).ok();
+        let xdg_activation: Option<XdgActivationV1> = globals.bind(qh, 1..=1, GlobalData).ok();
         let wayland_state = WaylandState {
             registry: RegistryState::new(globals),
             output: OutputState::new(globals, qh),
@@ -142,6 +145,7 @@ impl WaylandState {
             kde_blur_manager,
             ext_background_effect_manager,
             ext_background_effect_can_blur: false,
+            xdg_activation,
         };
         Ok(wayland_state)
     }
