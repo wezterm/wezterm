@@ -1,4 +1,5 @@
 #![allow(clippy::range_plus_one)]
+
 use super::renderstate::*;
 use super::utilsprites::RenderMetrics;
 use crate::colorease::ColorEase;
@@ -2536,10 +2537,12 @@ impl TermWindow {
     fn scroll_by_current_event_wheel_delta(&mut self, pane: &Arc<dyn Pane>) -> anyhow::Result<()> {
         if let Some(event) = &self.current_mouse_event {
             let amount = match event.kind {
-                MouseEventKind::VertWheel(amount) => -amount,
+                // Lines are positive-up, but the viewport index that
+                // scroll_by_line uses is positive-down, so negate.
+                MouseEventKind::VertScrollLines(amount) => -(amount as isize),
                 _ => return Ok(()),
             };
-            self.scroll_by_line(amount.into(), pane)?;
+            self.scroll_by_line(amount, pane)?;
         }
         Ok(())
     }
@@ -3553,6 +3556,7 @@ impl TermWindow {
         if let Some(overlay) = self.tab_state(tab_id).overlay.take() {
             Mux::get().remove_pane(overlay.pane.pane_id());
         }
+        self.update_title();
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
         }
@@ -3572,6 +3576,7 @@ impl TermWindow {
                 Mux::get().remove_pane(overlay.pane.pane_id());
             }
         }
+        self.update_title();
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
         }

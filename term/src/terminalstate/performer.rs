@@ -719,7 +719,12 @@ impl<'a> Performer<'a> {
                 self.unicode_version_stack.clear();
                 self.suppress_initial_title_change = false;
                 self.accumulating_title.take();
-                self.progress = Progress::default();
+                if self.progress != Progress::None {
+                    self.progress = Progress::None;
+                    if let Some(handler) = self.alert_handler.as_mut() {
+                        handler.alert(Alert::Progress(Progress::None));
+                    }
+                }
 
                 self.screen.full_reset();
                 self.screen.activate_alt_screen(seqno);

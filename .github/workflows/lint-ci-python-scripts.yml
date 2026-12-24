@@ -1,0 +1,39 @@
+name: Lint CI python scripts
+
+on:
+  push:
+    paths:
+      - ci/*.py
+      - ci/pyproject.toml
+      - ci/lint-ci-scripts.sh
+      - .github/workflows/lint-ci-python-scripts.yml
+  pull_request:
+    paths:
+      - ci/*.py
+      - ci/pyproject.toml
+      - ci/lint-ci-scripts.sh
+      - .github/workflows/lint-ci-python-scripts.yml
+  workflow_dispatch:
+
+jobs:
+  linter:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.14'
+          activate-environment: true
+
+      - name: Install deps
+        run: uv pip install './ci[lint]'
+
+      - name: Run ruff checks
+        run: ruff check
+        working-directory: ci/
+
+      - name: Run pyrefly type checks
+        run: pyrefly check
+        working-directory: ci/

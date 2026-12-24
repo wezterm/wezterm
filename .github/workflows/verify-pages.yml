@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - "docs/**"
-      - "ci/build-docs.sh"
+      - "ci/make-docs.sh"
       - "ci/generate-docs.py"
       - "ci/subst-release-info.py"
       - ".github/workflows/verify-pages.yml"
@@ -33,5 +33,5 @@ jobs:
           key: ${{ github.ref }}
           path: .cache
       - name: Build
-        run: ./ci/build-docs.sh
+        run: ./ci/make-docs.sh build
 

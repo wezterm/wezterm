@@ -541,7 +541,7 @@ impl TabBarState {
             title_width.saturating_sub(number_of_tabs.saturating_sub(1) + new_tab.len());
         let tab_width_max = if config.use_fancy_tab_bar || available_cells >= titles_len {
             // We can render each title with its full width
-            usize::max_value()
+            usize::MAX
         } else {
             // We need to clamp the length to balance them out
             available_cells / number_of_tabs
@@ -598,7 +598,7 @@ impl TabBarState {
             // Recompute the title so that it factors in both the hover state
             // and the adjusted maximum tab width based on available space.
             let tab_title =
-                compute_tab_title(title_ctx, &tab_info[tab_idx], config, hover, tab_title_len);
+                compute_tab_title(title_ctx, &tab_info[tab_idx], config, hover, tab_width_max);
 
             let cell_attrs = if active {
                 &active_cell_attrs

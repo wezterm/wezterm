@@ -22,6 +22,17 @@ usually the best available version.
 As features stabilize some brief notes about them will accumulate here.
 
 #### Changed
+* Mouse scrolling is now unified to 3 lines per wheel tick by default for ~all platforms.
+  Previously, a traditional (non-precise) wheel scrolled 1 line per tick on macOS.
+  Scrolling may now feel a bit different but more correct, tweak as needed with the new
+  [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md) option.
+* Alt-screen arrow emulation now defaults to the normal scrolled lines, so we can now scroll
+  line-by-line on alt-screen with a touchpad!
+* [alternate_buffer_wheel_scroll_speed](config/lua/config/alternate_buffer_wheel_scroll_speed.md)
+  is deprecated and reworked (more flexible) with new option
+  [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
+  While it is set, its value completely overrides the new option.
+  Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for details.
 * fonts: Default dim/bold text now looks more contrasting, see #8049 for examples.
   Thanks to @bfoersterling (testing) & @hphng for his first OSS contribution! #8097
 * DECRQCRA is now disabled by default to prevent silent screen scraping.
@@ -77,6 +88,9 @@ As features stabilize some brief notes about them will accumulate here.
   easier to spot the remaining candidates. Thanks to @mr-felixoid and @bew! #7752
 
 #### New
+* Mouse scroll speed is now configurable via [mouse_scroll_factor](config/lua/config/mouse_scroll_factor.md)
+  and [mouse_scroll_alternate_buffer_emulation](config/lua/config/mouse_scroll_alternate_buffer_emulation.md).
+  Checkout the new [Mouse Scrolling](config/mouse_scrolling.md) page for how they fit together.
 * [command_palette_line_height](config/lua/config/command_palette_line_height.md)
   option to scale the vertical spacing of rows in the command palette,
   independently of [line_height](config/lua/config/line_height.md) which is for terminal cells only.
@@ -160,6 +174,10 @@ As features stabilize some brief notes about them will accumulate here.
   `CTRL-u` to kill back to the start of the line. Thanks to @bew! #8013
 
 #### Fixed
+* Multiplexer: the mouse wheel was not mapped to cursor up/down keys in the
+  alternate screen for panes in a `wezterm connect` domain, because the client
+  always reported the alternate screen as inactive. The server now advises the
+  client of the alternate screen state. #4922
 * macOS: Fix window border when opacity<1 and shadow enabled.
   Thanks to @Adams-Galaxy! #8038 #5158
 * perf: Terminal images were hashed three times each on the transmit path; the sha256
@@ -308,6 +326,8 @@ As features stabilize some brief notes about them will accumulate here.
   Thanks to @bew! #8001
 * IME: committed text is now handled correctly in prompt overlays such as
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
+* The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
+  query parameters without a value and base64 padding. #6321
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
