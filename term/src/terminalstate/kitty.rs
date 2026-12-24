@@ -15,6 +15,7 @@ use wezterm_escape_parser::apc::{
     KittyImageFormat, KittyImageFrame, KittyImageFrameCompose, KittyImagePlacement,
     KittyImageTransmit, KittyImageVerbosity,
 };
+use wezterm_escape_parser::Action;
 use wezterm_surface::change::ImageData;
 
 #[derive(Debug, Default)]
@@ -146,15 +147,22 @@ impl TerminalState {
     }
 
     fn kitty_img_inner(&mut self, img: KittyImage) -> anyhow::Result<()> {
-        match self
-            .coalesce_kitty_accumulation(img)
-            .context("coalesce_kitty_accumulation")?
-        {
+        let chunks = std::mem::take(&mut self.kitty_img.accumulator);
+        self.kitty_img_prepared(PreparedKittyImage::new(chunks, img)?)
+    }
+
+    /// Record, and maybe display, an image that was decoded ahead of time.
+    pub(crate) fn kitty_img_prepared(&mut self, img: PreparedKittyImage) -> anyhow::Result<()> {
+        if !self.config.enable_kitty_graphics() {
+            return Ok(());
+        }
+        let PreparedKittyImage { image, decoded } = img;
+        match image {
             KittyImage::TransmitData {
                 transmit,
                 verbosity,
             } => {
-                self.kitty_img_transmit(transmit, verbosity)?;
+                self.kitty_img_transmit(transmit, decoded, verbosity)?;
                 Ok(())
             }
             KittyImage::TransmitDataAndDisplay {
@@ -164,7 +172,7 @@ impl TerminalState {
             } => {
                 log::trace!("TransmitDataAndDisplay {:#?} {:#?}", transmit, placement);
                 let image_number = transmit.image_number;
-                let image_id = self.kitty_img_transmit(transmit, verbosity)?;
+                let image_id = self.kitty_img_transmit(transmit, decoded, verbosity)?;
                 self.kitty_img_place(Some(image_id), image_number, placement, verbosity)
             }
             _ => anyhow::bail!("impossible KittImage variant"),
@@ -745,89 +753,40 @@ impl TerminalState {
         transmit: KittyImageTransmit,
     ) -> anyhow::Result<(u32, Option<u32>, ImageDataType)> {
         log::trace!("transmit {:?}", transmit);
-        let (id, no) = match (transmit.image_id, transmit.image_number) {
+        let (id, no) = self.kitty_img_assign_id(&transmit)?;
+        Ok((id, no, decode_transmitted_image(transmit)?))
+    }
+
+    fn kitty_img_assign_id(
+        &mut self,
+        transmit: &KittyImageTransmit,
+    ) -> anyhow::Result<(u32, Option<u32>)> {
+        match (transmit.image_id, transmit.image_number) {
             (Some(_), Some(_)) => {
                 // TODO: send an EINVAL error back here
                 anyhow::bail!("cannot use both i= and I= in the same request");
             }
             (None, None) => {
                 // Assume image id 0
-                (0, None)
+                Ok((0, None))
             }
-            (Some(id), None) => (id, None),
+            (Some(id), None) => Ok((id, None)),
             (None, Some(no)) => {
                 let id = self.kitty_img.max_image_id + 1;
                 self.kitty_img.number_to_id.insert(no, id);
-                (id, Some(no))
+                Ok((id, Some(no)))
             }
-        };
-
-        let data = transmit
-            .data
-            .load_data()
-            .context("data should have been materialized in coalesce_kitty_accumulation")?;
-
-        let data = match transmit.compression {
-            KittyImageCompression::None => data,
-            KittyImageCompression::Deflate => {
-                miniz_oxide::inflate::decompress_to_vec_zlib(&data)
-                    .map_err(|e| anyhow::anyhow!("decompressing data: {:?}", e))?
-            }
-        };
-
-        let img = match transmit.format {
-            None | Some(KittyImageFormat::Rgba) | Some(KittyImageFormat::Rgb) => {
-                let (width, height) = match (transmit.width, transmit.height) {
-                    (Some(w), Some(h)) => (w, h),
-                    _ => {
-                        anyhow::bail!("missing width/height info for kitty img");
-                    }
-                };
-
-                check_image_dimensions(width, height)?;
-
-                let data = match transmit.format {
-                    Some(KittyImageFormat::Rgb) => {
-                        let img = DynamicImage::ImageRgb8(
-                            RgbImage::from_vec(width, height, data)
-                                .ok_or_else(|| anyhow::anyhow!("failed to decode image"))?,
-                        );
-                        let img = img.into_rgba8();
-                        img.into_vec()
-                    }
-                    _ => data,
-                };
-
-                anyhow::ensure!(
-                    width * height * 4 == data.len() as u32,
-                    "transmit data len is {} but it doesn't match width*height*4 {}x{}x4 = {}",
-                    data.len(),
-                    width,
-                    height,
-                    width * height * 4
-                );
-
-                ImageDataType::new_single_frame(width, height, data)
-            }
-            Some(KittyImageFormat::Png) => {
-                let info = dimensions(&data)?;
-                check_image_dimensions(info.width, info.height)?;
-                let decoded = image::load_from_memory(&data).context("decode png")?;
-                let (width, height) = decoded.dimensions();
-                let data = decoded.into_rgba8().into_vec();
-                ImageDataType::new_single_frame(width, height, data)
-            }
-        };
-
-        Ok((id, no, img))
+        }
     }
 
     fn kitty_img_transmit(
         &mut self,
         transmit: KittyImageTransmit,
+        decoded: anyhow::Result<ImageDataType>,
         verbosity: KittyImageVerbosity,
     ) -> anyhow::Result<u32> {
-        let (image_id, image_number, img) = self.kitty_img_transmit_inner(transmit)?;
+        let (image_id, image_number) = self.kitty_img_assign_id(&transmit)?;
+        let img = decoded?;
         self.kitty_img.max_image_id = self.kitty_img.max_image_id.max(image_id);
 
         let img = self
@@ -847,80 +806,219 @@ impl TerminalState {
 
         Ok(image_id)
     }
+}
 
-    fn coalesce_kitty_accumulation(&mut self, img: KittyImage) -> anyhow::Result<KittyImage> {
-        if self.kitty_img.accumulator.is_empty() {
-            Ok(img)
-        } else {
-            let mut data = vec![];
-            let mut trans;
-            let place;
-            let final_verbosity = img.verbosity();
+/// Join the chunks of an image with the message that completes it.
+fn coalesce_kitty_chunks(
+    mut chunks: Vec<KittyImage>,
+    img: KittyImage,
+) -> anyhow::Result<KittyImage> {
+    if chunks.is_empty() {
+        Ok(img)
+    } else {
+        let mut data = vec![];
+        let mut trans;
+        let place;
+        let final_verbosity = img.verbosity();
 
-            self.kitty_img.accumulator.push(img);
+        chunks.push(img);
 
-            let mut empty_data = KittyImageData::Direct(String::new());
-            match self.kitty_img.accumulator.remove(0) {
-                KittyImage::TransmitData { transmit, .. } => {
-                    trans = transmit;
-                    place = None;
-                    std::mem::swap(&mut empty_data, &mut trans.data);
-                }
-                KittyImage::TransmitDataAndDisplay {
-                    transmit,
-                    placement,
-                    ..
-                } => {
-                    place = Some(placement);
-                    trans = transmit;
-                    std::mem::swap(&mut empty_data, &mut trans.data);
+        let mut empty_data = KittyImageData::Direct(String::new());
+        match chunks.remove(0) {
+            KittyImage::TransmitData { transmit, .. } => {
+                trans = transmit;
+                place = None;
+                std::mem::swap(&mut empty_data, &mut trans.data);
+            }
+            KittyImage::TransmitDataAndDisplay {
+                transmit,
+                placement,
+                ..
+            } => {
+                place = Some(placement);
+                trans = transmit;
+                std::mem::swap(&mut empty_data, &mut trans.data);
+            }
+            _ => unreachable!(),
+        }
+        data.push(empty_data);
+
+        for item in chunks.drain(..) {
+            match item {
+                KittyImage::TransmitData { transmit, .. }
+                | KittyImage::TransmitDataAndDisplay { transmit, .. } => {
+                    data.push(transmit.data);
                 }
                 _ => unreachable!(),
             }
-            data.push(empty_data);
+        }
 
-            for item in self.kitty_img.accumulator.drain(..) {
-                match item {
-                    KittyImage::TransmitData { transmit, .. }
-                    | KittyImage::TransmitDataAndDisplay { transmit, .. } => {
-                        data.push(transmit.data);
-                    }
-                    _ => unreachable!(),
+        let mut b64_decoded = vec![];
+        for mut data in data.into_iter() {
+            match &mut data {
+                KittyImageData::DirectBin(b) => {
+                    b64_decoded.append(b);
                 }
-            }
-
-            let mut b64_decoded = vec![];
-            for mut data in data.into_iter() {
-                match &mut data {
-                    KittyImageData::DirectBin(b) => {
-                        b64_decoded.append(b);
-                    }
-                    KittyImageData::Direct(b) => {
-                        if !b.is_empty() {
-                            b64_decoded.append(&mut data.load_data()?);
-                        }
-                    }
-                    data => {
-                        anyhow::bail!("expected data chunks to be Direct data, found {:#?}", data)
+                KittyImageData::Direct(b) => {
+                    if !b.is_empty() {
+                        b64_decoded.append(&mut data.load_data()?);
                     }
                 }
-            }
-
-            trans.data = KittyImageData::DirectBin(b64_decoded);
-
-            if let Some(placement) = place {
-                Ok(KittyImage::TransmitDataAndDisplay {
-                    transmit: trans,
-                    placement,
-                    verbosity: final_verbosity,
-                })
-            } else {
-                Ok(KittyImage::TransmitData {
-                    transmit: trans,
-                    verbosity: final_verbosity,
-                })
+                data => {
+                    anyhow::bail!("expected data chunks to be Direct data, found {:#?}", data)
+                }
             }
         }
+
+        trans.data = KittyImageData::DirectBin(b64_decoded);
+
+        if let Some(placement) = place {
+            Ok(KittyImage::TransmitDataAndDisplay {
+                transmit: trans,
+                placement,
+                verbosity: final_verbosity,
+            })
+        } else {
+            Ok(KittyImage::TransmitData {
+                transmit: trans,
+                verbosity: final_verbosity,
+            })
+        }
+    }
+}
+
+/// Turn the transmitted bytes into pixels. This is the expensive part of
+/// handling an image, and it needs nothing from the terminal.
+fn decode_transmitted_image(transmit: KittyImageTransmit) -> anyhow::Result<ImageDataType> {
+    let data = transmit
+        .data
+        .load_data()
+        .context("data should have been materialized in coalesce_kitty_accumulation")?;
+
+    let data = match transmit.compression {
+        KittyImageCompression::None => data,
+        KittyImageCompression::Deflate => miniz_oxide::inflate::decompress_to_vec_zlib(&data)
+            .map_err(|e| anyhow::anyhow!("decompressing data: {:?}", e))?,
+    };
+
+    match transmit.format {
+        None | Some(KittyImageFormat::Rgba) | Some(KittyImageFormat::Rgb) => {
+            let (width, height) = match (transmit.width, transmit.height) {
+                (Some(w), Some(h)) => (w, h),
+                _ => {
+                    anyhow::bail!("missing width/height info for kitty img");
+                }
+            };
+
+            check_image_dimensions(width, height)?;
+
+            let data = match transmit.format {
+                Some(KittyImageFormat::Rgb) => {
+                    let img = DynamicImage::ImageRgb8(
+                        RgbImage::from_vec(width, height, data)
+                            .ok_or_else(|| anyhow::anyhow!("failed to decode image"))?,
+                    );
+                    let img = img.into_rgba8();
+                    img.into_vec()
+                }
+                _ => data,
+            };
+
+            anyhow::ensure!(
+                width * height * 4 == data.len() as u32,
+                "transmit data len is {} but it doesn't match width*height*4 {}x{}x4 = {}",
+                data.len(),
+                width,
+                height,
+                width * height * 4
+            );
+
+            Ok(ImageDataType::new_single_frame(width, height, data))
+        }
+        Some(KittyImageFormat::Png) => {
+            let info = dimensions(&data)?;
+            check_image_dimensions(info.width, info.height)?;
+            let decoded = image::load_from_memory(&data).context("decode png")?;
+            let (width, height) = decoded.dimensions();
+            let data = decoded.into_rgba8().into_vec();
+            Ok(ImageDataType::new_single_frame(width, height, data))
+        }
+    }
+}
+
+/// A complete image whose pixels are already decoded.
+#[derive(Debug)]
+pub struct PreparedKittyImage {
+    /// The TransmitData or TransmitDataAndDisplay message, without its data
+    image: KittyImage,
+    decoded: anyhow::Result<ImageDataType>,
+}
+
+impl PreparedKittyImage {
+    fn new(chunks: Vec<KittyImage>, last: KittyImage) -> anyhow::Result<Self> {
+        let mut image =
+            coalesce_kitty_chunks(chunks, last).context("coalesce_kitty_accumulation")?;
+        let transmit = match &mut image {
+            KittyImage::TransmitData { transmit, .. }
+            | KittyImage::TransmitDataAndDisplay { transmit, .. } => transmit,
+            _ => anyhow::bail!("impossible KittImage variant"),
+        };
+        let data = std::mem::replace(&mut transmit.data, KittyImageData::DirectBin(vec![]));
+        let decoded = decode_transmitted_image(KittyImageTransmit {
+            data,
+            ..transmit.clone()
+        });
+        Ok(Self { image, decoded })
+    }
+}
+
+/// An action that is ready to apply to the terminal.
+#[derive(Debug)]
+pub enum PreparedAction {
+    Action(Action),
+    KittyImage(anyhow::Result<PreparedKittyImage>),
+}
+
+/// Does the slow work of decoding images ahead of applying them, so that an
+/// embedder that shares its Terminal between threads doesn't have to hold
+/// its lock while that happens.
+///
+/// Feed it every action for a given terminal, in order, and pass the result
+/// to `Terminal::perform_prepared_actions`. An image that is transmitted in
+/// chunks is held here until its last chunk arrives, which may take several
+/// calls.
+#[derive(Debug, Default)]
+pub struct ActionPreparer {
+    chunks: Vec<KittyImage>,
+}
+
+impl ActionPreparer {
+    pub fn prepare(&mut self, actions: Vec<Action>) -> Vec<PreparedAction> {
+        let mut prepared = Vec::with_capacity(actions.len());
+        for action in actions {
+            let img = match action {
+                Action::KittyImage(img) => *img,
+                action => {
+                    prepared.push(PreparedAction::Action(action));
+                    continue;
+                }
+            };
+            match &img {
+                KittyImage::TransmitData { transmit, .. }
+                | KittyImage::TransmitDataAndDisplay { transmit, .. } => {
+                    if transmit.more_data_follows {
+                        self.chunks.push(img);
+                    } else {
+                        let chunks = std::mem::take(&mut self.chunks);
+                        prepared.push(PreparedAction::KittyImage(PreparedKittyImage::new(
+                            chunks, img,
+                        )));
+                    }
+                }
+                _ => prepared.push(PreparedAction::Action(Action::KittyImage(Box::new(img)))),
+            }
+        }
+        prepared
     }
 }
 
