@@ -607,11 +607,8 @@ impl CommandBuilder {
                 // otherwise try tacking on some extensions.
                 // Note that this really replaces the extension in the
                 // user specified path, so this is potentially wrong.
-                for ext in std::env::split_paths(&extensions) {
-                    // PATHEXT includes the leading `.`, but `with_extension`
-                    // doesn't want that
-                    let ext = ext.to_str().expect("PATHEXT entries must be utf8");
-                    let path = path.join(&exe).with_extension(&ext[1..]);
+                for ext in pathext_extensions(extensions) {
+                    let path = path.join(&exe).with_extension(ext);
                     if path.exists() {
                         return path.into_os_string();
                     }
@@ -770,9 +767,42 @@ fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
     )
 }
 
+/// The extensions in a `PATHEXT` value, without their leading `.`.
+/// Empty entries, such as the one in `.COM;;.EXE`, are skipped.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pathext_extensions(pathext: &OsStr) -> Vec<String> {
+    pathext
+        .to_string_lossy()
+        .split(';')
+        .map(|ext| ext.trim())
+        .map(|ext| ext.strip_prefix('.').unwrap_or(ext))
+        .filter(|ext| !ext.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pathext_skips_empty_entries() {
+        assert_eq!(
+            pathext_extensions(OsStr::new(".COM;;.EXE;.BAT;")),
+            vec!["COM", "EXE", "BAT"]
+        );
+        assert_eq!(pathext_extensions(OsStr::new("")), Vec::<String>::new());
+        assert_eq!(pathext_extensions(OsStr::new(";;")), Vec::<String>::new());
+        assert_eq!(pathext_extensions(OsStr::new(".")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pathext_accepts_entries_without_a_dot() {
+        assert_eq!(
+            pathext_extensions(OsStr::new("EXE; .CMD ")),
+            vec!["EXE", "CMD"]
+        );
+    }
 
     #[cfg(unix)]
     #[test]
