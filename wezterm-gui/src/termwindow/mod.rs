@@ -1724,6 +1724,16 @@ impl TermWindow {
         self.palette.as_ref().unwrap()
     }
 
+    /// Returns the configuration to assign to panes in this window.
+    /// Without overrides, this follows the global config, so that panes see
+    /// config reloads even while they are in an inactive workspace.
+    pub fn term_config(&self) -> Arc<TermConfig> {
+        Arc::new(match &self.config_overrides {
+            wezterm_dynamic::Value::Null => TermConfig::new(),
+            _ => TermConfig::with_config(self.config.clone()),
+        })
+    }
+
     pub fn config_was_reloaded(&mut self) {
         log::debug!(
             "config was reloaded, overrides: {:?}",
@@ -1802,8 +1812,7 @@ impl TermWindow {
         }
 
         if let Some(window) = mux.get_window(self.mux_window_id) {
-            let term_config: Arc<dyn TerminalConfiguration> =
-                Arc::new(TermConfig::with_config(config.clone()));
+            let term_config: Arc<dyn TerminalConfiguration> = self.term_config();
             for tab in window.iter_tabs() {
                 for pane in tab.iter_panes_ignoring_zoom() {
                     pane.pane.set_config(Arc::clone(&term_config));
@@ -3034,7 +3043,7 @@ impl TermWindow {
                 if mux.iter_windows_in_workspace(&name).is_empty() {
                     let spawn = spawn.as_ref().map(|s| s.clone()).unwrap_or_default();
                     let size = self.terminal_size;
-                    let term_config = Arc::new(TermConfig::with_config(self.config.clone()));
+                    let term_config = self.term_config();
                     let src_window_id = self.mux_window_id;
 
                     promise::spawn::spawn(async move {
