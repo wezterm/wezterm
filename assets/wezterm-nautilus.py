@@ -70,7 +70,7 @@ class OpenInWezTermAction(GObject.GObject, Nautilus.MenuProvider):
                 paths.append(path)
         if 10 < len(paths):
             # Let's not open anything if the user selected a lot of directories,
-            # to avoid accidentally spamming their desktop with dozends of
+            # to avoid accidentally spamming their desktop with dozens of
             # new windows or tabs.  Ten is a totally arbitrary limit :)
             return []
         else:
