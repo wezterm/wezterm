@@ -570,6 +570,40 @@ impl WebGpuState {
             self.surface.configure(&self.device, &config);
         }
     }
+
+    /// Acquire the next frame, recreating the swapchain once if the surface
+    /// reports it as Outdated or Lost.
+    pub fn get_current_texture(&self) -> Result<wgpu::SurfaceTexture, wgpu::SurfaceError> {
+        acquire_with_reconfigure(|| self.surface.get_current_texture(), || self.reconfigure())
+    }
+
+    /// Recreate the swapchain with the current configuration. Unlike
+    /// `resize`, this does not skip when the size is unchanged.
+    fn reconfigure(&self) {
+        let config = self.config.borrow();
+        if config.width > 0 && config.height > 0 {
+            self.surface.configure(&self.device, &config);
+        }
+    }
+}
+
+/// The presentation engine can invalidate the swapchain while the window size
+/// stays the same, e.g. when a Wayland compositor sends new dmabuf feedback.
+/// A frame skipped here is never presented, and on Wayland the frame callback
+/// requested for it is armed only by that present's commit, so painting would
+/// stop for good. Recreate the swapchain and try once more.
+fn acquire_with_reconfigure<T>(
+    mut acquire: impl FnMut() -> Result<T, wgpu::SurfaceError>,
+    reconfigure: impl FnOnce(),
+) -> Result<T, wgpu::SurfaceError> {
+    match acquire() {
+        Err(err @ (wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost)) => {
+            log::debug!("get_current_texture: {err}; reconfiguring the surface");
+            reconfigure();
+            acquire()
+        }
+        result => result,
+    }
 }
 
 /// Clamp a requested surface size to a maximum.
@@ -607,7 +641,69 @@ fn clamp_surface_dimensions(width: u32, height: u32, max_texture_dimension_2d: u
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_surface_dimensions;
+    use super::{acquire_with_reconfigure, clamp_surface_dimensions};
+    use wgpu::SurfaceError;
+
+    /// Runs `acquire_with_reconfigure` against scripted acquire results.
+    /// Returns its result and how many times it acquired and reconfigured.
+    fn acquire_scripted(
+        results: Vec<Result<u32, SurfaceError>>,
+    ) -> (Result<u32, SurfaceError>, usize, usize) {
+        let mut results = results.into_iter();
+        let mut acquires = 0;
+        let mut reconfigures = 0;
+        let result = acquire_with_reconfigure(
+            || {
+                acquires += 1;
+                results.next().expect("acquired more often than scripted")
+            },
+            || reconfigures += 1,
+        );
+        (result, acquires, reconfigures)
+    }
+
+    #[test]
+    fn acquire_success_does_not_reconfigure() {
+        assert_eq!(acquire_scripted(vec![Ok(1)]), (Ok(1), 1, 0));
+    }
+
+    #[test]
+    fn outdated_reconfigures_and_retries() {
+        assert_eq!(
+            acquire_scripted(vec![Err(SurfaceError::Outdated), Ok(2)]),
+            (Ok(2), 2, 1)
+        );
+    }
+
+    #[test]
+    fn lost_reconfigures_and_retries() {
+        assert_eq!(
+            acquire_scripted(vec![Err(SurfaceError::Lost), Ok(2)]),
+            (Ok(2), 2, 1)
+        );
+    }
+
+    #[test]
+    fn retries_only_once() {
+        assert_eq!(
+            acquire_scripted(vec![
+                Err(SurfaceError::Outdated),
+                Err(SurfaceError::Outdated)
+            ]),
+            (Err(SurfaceError::Outdated), 2, 1)
+        );
+    }
+
+    #[test]
+    fn other_errors_do_not_reconfigure() {
+        for err in [
+            SurfaceError::Timeout,
+            SurfaceError::OutOfMemory,
+            SurfaceError::Other,
+        ] {
+            assert_eq!(acquire_scripted(vec![Err(err.clone())]), (Err(err), 1, 0));
+        }
+    }
 
     /// Apple Silicon's `max_texture_dimension_2d`, the value seen in the
     /// crash reports in <https://github.com/wezterm/wezterm/issues/7819>.

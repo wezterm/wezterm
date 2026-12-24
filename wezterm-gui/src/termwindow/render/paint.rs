@@ -105,7 +105,9 @@ impl crate::TermWindow {
         }
         log::debug!("paint_impl before call_draw elapsed={:?}", start.elapsed());
 
-        self.call_draw(frame).ok();
+        if let Err(err) = self.call_draw(frame) {
+            log::error!("call_draw failed: {:#}", err);
+        }
         self.last_frame_duration = start.elapsed();
         log::debug!(
             "paint_impl elapsed={:?}, fps={}",
