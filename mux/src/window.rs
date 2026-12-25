@@ -173,6 +173,7 @@ impl Window {
 
     /// Remove tab at given index, switching to previous active tab if needed.
     fn do_remove_tab_idx(&mut self, idx: usize, active: Option<Arc<Tab>>) -> Arc<Tab> {
+        let mut switched_to = None;
         if let (Some(active), Some(removing)) = (&active, self.tabs.get(idx)) {
             if active.tab_id() == removing.tab_id()
                 && config::configuration().switch_to_last_active_tab_when_closing_tab
@@ -180,11 +181,14 @@ impl Window {
                 // If we are removing active tab, switch back to previously active tab
                 if let Some(last_active) = self.get_last_active_tab_idx() {
                     self.set_active_tab_idx_without_saving(last_active);
+                    // Its index shifts if it is to the right of the removed tab,
+                    // so have the fixup below look it up again.
+                    switched_to = self.get_active_tab().map(Arc::clone);
                 }
             }
         }
         let tab = self.tabs.remove(idx);
-        self.fixup_active_tab_after_removal(active);
+        self.fixup_active_tab_after_removal(switched_to.or(active));
         tab
     }
 
@@ -301,21 +305,36 @@ impl Window {
 mod tests {
     use super::*;
     use crate::MuxNotification;
+    use parking_lot::{Mutex, MutexGuard};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct MuxGuard;
+    /// The mux is global to the process: only one test at a time may install its own.
+    static MUX_LOCK: Mutex<()> = Mutex::new(());
+
+    struct MuxGuard {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl MuxGuard {
+        fn new() -> Self {
+            Self {
+                _lock: MUX_LOCK.lock(),
+            }
+        }
+    }
 
     impl Drop for MuxGuard {
         fn drop(&mut self) {
             Mux::shutdown();
+            config::use_this_configuration(config::Config::default_config());
         }
     }
 
     #[test]
     fn removing_active_tab_by_id_invalidates_window() {
+        let _guard = MuxGuard::new();
         let mux = Arc::new(Mux::new(None));
         Mux::set_mux(&mux);
-        let _guard = MuxGuard;
 
         let size = wezterm_term::TerminalSize {
             rows: 24,
@@ -347,5 +366,40 @@ mod tests {
         window.remove_tab_id(second_tab.tab_id());
 
         assert!(invalidated.load(Ordering::Relaxed));
+    }
+
+    /// Tries every pair of closed and last active tab: a last active tab to the right
+    /// of the closed one moves to a lower index, and must still be the one activated.
+    #[test]
+    fn removing_active_tab_switches_to_last_active_tab() {
+        let _guard = MuxGuard::new();
+        Mux::set_mux(&Arc::new(Mux::new(None)));
+
+        let mut config = config::Config::default_config();
+        config.switch_to_last_active_tab_when_closing_tab = true;
+        config::use_this_configuration(config);
+
+        let size = wezterm_term::TerminalSize::default();
+        const NUM_TABS: usize = 4;
+
+        for last_active in 0..NUM_TABS {
+            for active in (0..NUM_TABS).filter(|&idx| idx != last_active) {
+                let mut window = Window::new(Some("test".to_string()), None);
+                let tabs: Vec<_> = (0..NUM_TABS).map(|_| Arc::new(Tab::new(&size))).collect();
+                for tab in &tabs {
+                    window.push_tab(tab);
+                }
+                window.set_active_tab_idx_without_saving(last_active);
+                window.remember_and_set_active_tab_idx(active);
+
+                window.remove_tab_id(tabs[active].tab_id());
+
+                assert_eq!(
+                    window.get_active_tab().map(|tab| tab.tab_id()),
+                    Some(tabs[last_active].tab_id()),
+                    "closed tab {active}, last active was tab {last_active}"
+                );
+            }
+        }
     }
 }
