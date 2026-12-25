@@ -1724,17 +1724,20 @@ impl TermWindow {
         self.palette.as_ref().unwrap()
     }
 
-    /// Returns the configuration to assign to panes in this window.
-    /// Without overrides, this follows the global config, so that panes see
-    /// config reloads even while they are in an inactive workspace.
-    pub fn term_config(&self) -> Arc<TermConfig> {
-        let has_overrides = match &self.config_overrides {
+    fn has_config_overrides(&self) -> bool {
+        match &self.config_overrides {
             Value::Null => false,
             // Clearing the last override from lua leaves an empty table
             Value::Object(overrides) => !overrides.is_empty(),
             _ => true,
-        };
-        Arc::new(if has_overrides {
+        }
+    }
+
+    /// Returns the configuration to assign to panes in this window.
+    /// Without overrides, this follows the global config, so that panes see
+    /// config reloads even while they are in an inactive workspace.
+    pub fn term_config(&self) -> Arc<TermConfig> {
+        Arc::new(if self.has_config_overrides() {
             TermConfig::with_config(self.config.clone())
         } else {
             TermConfig::new()
@@ -1748,16 +1751,22 @@ impl TermWindow {
         );
         self.key_table_state.clear_stack();
         self.connection_name = Connection::get().unwrap().name();
-        let config = match config::overridden_config(&self.config_overrides) {
-            Ok(config) => config,
-            Err(err) => {
-                log::error!(
-                    "Failed to apply config overrides to window: {:#}: {:?}",
-                    err,
-                    self.config_overrides
-                );
-                configuration()
+        let config = if self.has_config_overrides() {
+            match config::overridden_config(&self.config_overrides) {
+                Ok(config) => config,
+                Err(err) => {
+                    log::error!(
+                        "Failed to apply config overrides to window: {:#}: {:?}",
+                        err,
+                        self.config_overrides
+                    );
+                    configuration()
+                }
             }
+        } else {
+            // Evaluating the config again could produce something different
+            // from the global config that the panes are following
+            configuration()
         };
         self.config = config.clone();
         self.palette.take();
