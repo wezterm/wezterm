@@ -1728,9 +1728,16 @@ impl TermWindow {
     /// Without overrides, this follows the global config, so that panes see
     /// config reloads even while they are in an inactive workspace.
     pub fn term_config(&self) -> Arc<TermConfig> {
-        Arc::new(match &self.config_overrides {
-            wezterm_dynamic::Value::Null => TermConfig::new(),
-            _ => TermConfig::with_config(self.config.clone()),
+        let has_overrides = match &self.config_overrides {
+            Value::Null => false,
+            // Clearing the last override from lua leaves an empty table
+            Value::Object(overrides) => !overrides.is_empty(),
+            _ => true,
+        };
+        Arc::new(if has_overrides {
+            TermConfig::with_config(self.config.clone())
+        } else {
+            TermConfig::new()
         })
     }
 
