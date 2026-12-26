@@ -1,7 +1,5 @@
 use crate::spawn::SpawnWhere;
 use config::keyassignment::{SpawnCommand, SpawnTabDomain};
-use config::TermConfig;
-use std::sync::Arc;
 
 impl super::TermWindow {
     pub fn spawn_command(&self, spawn: &SpawnCommand, spawn_where: SpawnWhere) {
@@ -13,7 +11,7 @@ impl super::TermWindow {
         } else {
             self.terminal_size
         };
-        let term_config = Arc::new(TermConfig::with_config(self.config.clone()));
+        let term_config = self.term_config();
 
         crate::spawn::spawn_command_impl(
             spawn,

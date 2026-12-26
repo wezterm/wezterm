@@ -1724,6 +1724,26 @@ impl TermWindow {
         self.palette.as_ref().unwrap()
     }
 
+    fn has_config_overrides(&self) -> bool {
+        match &self.config_overrides {
+            Value::Null => false,
+            // Clearing the last override from lua leaves an empty table
+            Value::Object(overrides) => !overrides.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Returns the configuration to assign to panes in this window.
+    /// Without overrides, this follows the global config, so that panes see
+    /// config reloads even while they are in an inactive workspace.
+    pub fn term_config(&self) -> Arc<TermConfig> {
+        Arc::new(if self.has_config_overrides() {
+            TermConfig::with_config(self.config.clone())
+        } else {
+            TermConfig::new()
+        })
+    }
+
     pub fn config_was_reloaded(&mut self) {
         log::debug!(
             "config was reloaded, overrides: {:?}",
@@ -1731,16 +1751,22 @@ impl TermWindow {
         );
         self.key_table_state.clear_stack();
         self.connection_name = Connection::get().unwrap().name();
-        let config = match config::overridden_config(&self.config_overrides) {
-            Ok(config) => config,
-            Err(err) => {
-                log::error!(
-                    "Failed to apply config overrides to window: {:#}: {:?}",
-                    err,
-                    self.config_overrides
-                );
-                configuration()
+        let config = if self.has_config_overrides() {
+            match config::overridden_config(&self.config_overrides) {
+                Ok(config) => config,
+                Err(err) => {
+                    log::error!(
+                        "Failed to apply config overrides to window: {:#}: {:?}",
+                        err,
+                        self.config_overrides
+                    );
+                    configuration()
+                }
             }
+        } else {
+            // Evaluating the config again could produce something different
+            // from the global config that the panes are following
+            configuration()
         };
         self.config = config.clone();
         self.palette.take();
@@ -1802,8 +1828,7 @@ impl TermWindow {
         }
 
         if let Some(window) = mux.get_window(self.mux_window_id) {
-            let term_config: Arc<dyn TerminalConfiguration> =
-                Arc::new(TermConfig::with_config(config.clone()));
+            let term_config: Arc<dyn TerminalConfiguration> = self.term_config();
             for tab in window.iter_tabs() {
                 for pane in tab.iter_panes_ignoring_zoom() {
                     pane.pane.set_config(Arc::clone(&term_config));
@@ -3034,7 +3059,7 @@ impl TermWindow {
                 if mux.iter_windows_in_workspace(&name).is_empty() {
                     let spawn = spawn.as_ref().map(|s| s.clone()).unwrap_or_default();
                     let size = self.terminal_size;
-                    let term_config = Arc::new(TermConfig::with_config(self.config.clone()));
+                    let term_config = self.term_config();
                     let src_window_id = self.mux_window_id;
 
                     promise::spawn::spawn(async move {
