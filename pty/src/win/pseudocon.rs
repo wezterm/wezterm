@@ -10,7 +10,7 @@ use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::{mem, ptr};
 use windows_sys::core::HRESULT;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, S_OK};
@@ -40,7 +40,7 @@ shared_library!(ConPtyFuncs,
     pub fn ClosePseudoConsole(hpc: HPCON),
 );
 
-fn load_conpty() -> ConPtyFuncs {
+fn load_default_conpty() -> ConPtyFuncs {
     // If the kernel doesn't export these functions then their system is
     // too old and we cannot run.
     let kernel = ConPtyFuncs::open(Path::new("kernel32.dll")).expect(
@@ -57,12 +57,59 @@ fn load_conpty() -> ConPtyFuncs {
     }
 }
 
+/// A conpty implementation, and how to create pseudo consoles with it.
+#[derive(Clone)]
+struct ConPty {
+    funcs: Arc<ConPtyFuncs>,
+    extra_flags: u32,
+}
+
+impl ConPty {
+    fn load_default() -> Self {
+        Self {
+            funcs: Arc::new(load_default_conpty()),
+            extra_flags: 0,
+        }
+    }
+}
+
 lazy_static! {
-    static ref CONPTY: ConPtyFuncs = load_conpty();
+    /// The implementation that new pseudo consoles are created with.
+    static ref CURRENT_CONPTY: Mutex<ConPty> = Mutex::new(ConPty::load_default());
+}
+
+/// Use the `conpty.dll` at `path` for the pseudo consoles created from now on.
+/// Pseudo consoles that already exist keep the implementation they were
+/// created with.
+///
+/// `path` may be just a file name, which is then looked up in the standard
+/// `LoadLibrary` search order. That includes the current directory and the
+/// `PATH`, so prefer a full path.
+///
+/// The matching `OpenConsole.exe` should be deployed next to the `conpty.dll`.
+/// If it is missing, `conpty.dll` falls back to the `conhost.exe` of the system.
+///
+/// `extra_flags` are passed to `CreatePseudoConsole` in addition to the usual
+/// ones. The flags that a redistributable `conpty.dll` knows depend on its
+/// version; see `winconpty.h` in the Windows Terminal repository.
+pub fn set_conpty_impl(path: &Path, extra_flags: u32) -> Result<(), shared_library::LoadingError> {
+    let funcs = Arc::new(ConPtyFuncs::open(path)?);
+    *CURRENT_CONPTY.lock().unwrap() = ConPty { funcs, extra_flags };
+    Ok(())
+}
+
+/// Undo `set_conpty_impl`: the pseudo consoles created from now on use the
+/// default implementation again, until another one is set.
+///
+/// The default is a `conpty.dll` deployed alongside the application if there is
+/// one, and otherwise the implementation in `kernel32.dll`.
+pub fn reset_conpty_impl() {
+    *CURRENT_CONPTY.lock().unwrap() = ConPty::load_default();
 }
 
 pub struct PseudoCon {
     con: HPCON,
+    funcs: Arc<ConPtyFuncs>,
 }
 
 unsafe impl Send for PseudoCon {}
@@ -70,21 +117,23 @@ unsafe impl Sync for PseudoCon {}
 
 impl Drop for PseudoCon {
     fn drop(&mut self) {
-        unsafe { (CONPTY.ClosePseudoConsole)(self.con) };
+        unsafe { (self.funcs.ClosePseudoConsole)(self.con) };
     }
 }
 
 impl PseudoCon {
     pub fn new(size: COORD, input: FileDescriptor, output: FileDescriptor) -> Result<Self, Error> {
         let mut con: HPCON = INVALID_HANDLE_VALUE;
+        let ConPty { funcs, extra_flags } = CURRENT_CONPTY.lock().unwrap().clone();
         let result = unsafe {
-            (CONPTY.CreatePseudoConsole)(
+            (funcs.CreatePseudoConsole)(
                 size,
                 input.as_raw_handle(),
                 output.as_raw_handle(),
                 PSEUDOCONSOLE_INHERIT_CURSOR
                     | PSEUDOCONSOLE_RESIZE_QUIRK
-                    | PSEUDOCONSOLE_WIN32_INPUT_MODE,
+                    | PSEUDOCONSOLE_WIN32_INPUT_MODE
+                    | extra_flags,
                 &mut con,
             )
         };
@@ -93,11 +142,11 @@ impl PseudoCon {
             "failed to create pseudo console: HRESULT {}",
             result
         );
-        Ok(Self { con })
+        Ok(Self { con, funcs })
     }
 
     pub fn resize(&self, size: COORD) -> Result<(), Error> {
-        let result = unsafe { (CONPTY.ResizePseudoConsole)(self.con, size) };
+        let result = unsafe { (self.funcs.ResizePseudoConsole)(self.con, size) };
         ensure!(
             result == S_OK,
             "failed to resize console to {}x{}: HRESULT: {}",
@@ -169,5 +218,45 @@ impl PseudoCon {
         Ok(WinChild {
             proc: Mutex::new(proc),
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::{native_pty_system, PtySize};
+
+    fn current_funcs() -> Arc<ConPtyFuncs> {
+        CURRENT_CONPTY.lock().unwrap().funcs.clone()
+    }
+
+    /// The implementation is shared by the whole process, so one test does it all.
+    #[test]
+    fn select_conpty() {
+        let default = current_funcs();
+        assert!(set_conpty_impl(Path::new("no-such-conpty.dll"), 0).is_err());
+        assert!(
+            Arc::ptr_eq(&default, &current_funcs()),
+            "a library that does not load leaves the current one alone"
+        );
+
+        // kernel32 exports the same functions, so it can stand in for a
+        // redistributable.
+        set_conpty_impl(Path::new("kernel32.dll"), 0).unwrap();
+        let selected = current_funcs();
+        assert!(!Arc::ptr_eq(&default, &selected));
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+
+        reset_conpty_impl();
+        assert!(!Arc::ptr_eq(&selected, &current_funcs()));
+
+        // The existing pty still works with the library that made it.
+        pair.master
+            .resize(PtySize {
+                rows: 30,
+                cols: 100,
+                ..PtySize::default()
+            })
+            .unwrap();
     }
 }

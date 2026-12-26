@@ -14,6 +14,8 @@ pub mod conpty;
 mod procthreadattr;
 mod pseudocon;
 
+pub use pseudocon::{reset_conpty_impl, set_conpty_impl};
+
 use filedescriptor::OwnedHandle;
 
 #[derive(Debug)]
