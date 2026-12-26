@@ -232,21 +232,13 @@ impl GuiPosition {
 impl FromStr for GuiPosition {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> anyhow::Result<GuiPosition> {
-        let fields: Vec<_> = s.split(':').collect();
-        if fields.len() == 2 {
-            let origin = Self::parse_origin(fields[0]);
-            let (x, y) = Self::parse_x_y(fields[1])?;
-            return Ok(GuiPosition { x, y, origin });
-        }
-        if fields.len() == 1 {
-            let (x, y) = Self::parse_x_y(fields[0])?;
-            return Ok(GuiPosition {
-                x,
-                y,
-                origin: GeometryOrigin::ScreenCoordinateSystem,
-            });
-        }
-        anyhow::bail!("invalid position spec {}", s);
+        // Windows monitor names can themselves contain a colon.
+        let (origin, coords) = match s.rsplit_once(':') {
+            Some((name, coords)) => (Self::parse_origin(name), coords),
+            None => (GeometryOrigin::ScreenCoordinateSystem, s),
+        };
+        let (x, y) = Self::parse_x_y(coords)?;
+        Ok(GuiPosition { x, y, origin })
     }
 }
 
@@ -283,6 +275,18 @@ mod test {
                 x: Dimension::Pixels(10.),
                 y: Dimension::Pixels(20.),
                 origin: GeometryOrigin::Named("hdmi-1".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn monitor_name_with_colon() {
+        assert_eq!(
+            GuiPosition::from_str("DISPLAY1: DP on GPU:10,20").unwrap(),
+            GuiPosition {
+                x: Dimension::Pixels(10.),
+                y: Dimension::Pixels(20.),
+                origin: GeometryOrigin::Named("DISPLAY1: DP on GPU".to_string()),
             }
         );
     }
