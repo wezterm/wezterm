@@ -1655,6 +1655,18 @@ impl KeyEvent {
     /// <https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md>
     #[cfg(windows)]
     pub fn encode_win32_input_mode(&self) -> Option<String> {
+        // The built-in IME commits text without a physical key. Send printable
+        // single-character commits through the same writer as the next Win32
+        // key, rather than letting that key overtake the queued character.
+        if let KeyCode::Composed(text) = &self.key {
+            if self.raw.is_none() && self.key_is_down && self.modifiers.is_empty() {
+                let mut chars = text.chars();
+                if matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control()) {
+                    return Some(text.clone());
+                }
+            }
+        }
+
         let phys = self.raw.as_ref()?;
 
         let vkey = phys.raw_code;
@@ -2626,6 +2638,57 @@ mod test {
         });
 
         event
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_input_keeps_ime_commits_with_following_keys() {
+        let commit = KeyEvent {
+            key: KeyCode::Composed("런".to_string()),
+            modifiers: Modifiers::NONE,
+            leds: KeyboardLedStatus::empty(),
+            repeat_count: 1,
+            key_is_down: true,
+            raw: None,
+            win32_uni_char: None,
+        };
+
+        // Both events must use the same direct write path in the GUI.
+        for (c, vk, scan) in [(' ', 32, 57), ('.', 190, 52)] {
+            let mut next = make_event_with_raw(
+                KeyEvent {
+                    key: KeyCode::Char(c),
+                    ..commit.clone()
+                },
+                None,
+            );
+            let raw = next.raw.as_mut().unwrap();
+            raw.raw_code = vk;
+            raw.scan_code = scan;
+            assert_eq!(commit.encode_win32_input_mode().as_deref(), Some("런"));
+            assert_eq!(
+                next.encode_win32_input_mode(),
+                Some(format!("\x1b[{vk};{scan};{};1;0;1_", c as u32))
+            );
+        }
+
+        let with_raw = make_event_with_raw(commit.clone(), None);
+        assert_eq!(with_raw.encode_win32_input_mode(), None);
+        let mut other = commit.clone();
+        other.key = KeyCode::Composed("이런".to_string());
+        assert_eq!(other.encode_win32_input_mode(), None);
+        other.key = KeyCode::Composed("語".to_string());
+        assert_eq!(other.encode_win32_input_mode().as_deref(), Some("語"));
+        other.key_is_down = false;
+        assert_eq!(other.encode_win32_input_mode(), None);
+        other.key_is_down = true;
+        other.modifiers = Modifiers::CTRL;
+        assert_eq!(other.encode_win32_input_mode(), None);
+        other.modifiers = Modifiers::NONE;
+        other.key = KeyCode::Composed("\r".to_string());
+        assert_eq!(other.encode_win32_input_mode(), None);
+        other.key = KeyCode::Char('a');
+        assert_eq!(other.encode_win32_input_mode(), None);
     }
 
     #[test]
