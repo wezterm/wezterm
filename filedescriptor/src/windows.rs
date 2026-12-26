@@ -559,9 +559,7 @@ pub fn poll_impl(pfd: &mut [pollfd], duration: Option<Duration>) -> Result<usize
         WSAPoll(
             pfd.as_mut_ptr(),
             pfd.len() as _,
-            duration
-                .map(|wait| wait.as_millis() as libc::c_int)
-                .unwrap_or(-1),
+            crate::poll_timeout_millis(duration),
         )
     };
     if poll_result < 0 {
