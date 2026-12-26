@@ -90,6 +90,17 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     )?;
 
     window_mod.set(
+        "is_running_in_rdp_session",
+        lua.create_function(|_, _: ()| {
+            #[cfg(windows)]
+            let remote = window::is_running_in_rdp_session();
+            #[cfg(not(windows))]
+            let remote = false;
+            Ok(remote)
+        })?,
+    )?;
+
+    window_mod.set(
         "get_appearance",
         lua.create_function(|_, _: ()| {
             Ok(match Connection::get() {
@@ -103,4 +114,26 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdp_session_is_available_during_config_load() -> anyhow::Result<()> {
+        // A config can choose its renderer before the first window exists.
+        let lua = Lua::new();
+        register(&lua)?;
+        let result: mlua::Value = lua
+            .load("return require('wezterm').gui.is_running_in_rdp_session()")
+            .eval()?;
+
+        #[cfg(windows)]
+        let expected = window::is_running_in_rdp_session();
+        #[cfg(not(windows))]
+        let expected = false;
+        assert_eq!(result, mlua::Value::Boolean(expected));
+        Ok(())
+    }
 }
