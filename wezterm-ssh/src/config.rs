@@ -58,16 +58,17 @@ impl Pattern {
     /// Returns true if hostname matches the
     /// condition specified by a list of patterns
     fn match_group(hostname: &str, patterns: &[Self]) -> bool {
+        let mut matched = false;
         for pat in patterns {
             if pat.match_text(hostname) {
-                // We got a definitive name match.
-                // If it was an exlusion then we've been told
-                // that this doesn't really match, otherwise
-                // we got one that we were looking for
-                return !pat.negated;
+                // An exclusion wins wherever it is in the list
+                if pat.negated {
+                    return false;
+                }
+                matched = true;
             }
         }
-        false
+        matched
     }
 }
 
@@ -1179,6 +1180,25 @@ Config {
 }
 "#
         );
+    }
+
+    #[test]
+    fn negated_pattern_after_wildcard() {
+        let mut config = Config::new();
+        config.add_config_string(
+            r#"
+        Host * !bastion
+            ProxyCommand ssh -W %h:%p bastion
+
+        Match Host *.lan,!nas.lan
+            ForwardAgent yes
+            "#,
+        );
+
+        assert!(config.for_host("web").contains_key("proxycommand"));
+        assert!(!config.for_host("bastion").contains_key("proxycommand"));
+        assert!(config.for_host("pi.lan").contains_key("forwardagent"));
+        assert!(!config.for_host("nas.lan").contains_key("forwardagent"));
     }
 
     #[test]

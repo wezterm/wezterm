@@ -328,6 +328,8 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* ssh: a `!pattern` listed after a matching pattern in `Host` or `Match` (eg:
+  `Host * !bastion`) now excludes the host, as described in `ssh_config(5)`.
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
