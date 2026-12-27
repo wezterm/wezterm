@@ -18,6 +18,12 @@ The available actions are:
 * `mode="SwapWithActive"` - swap the position of the active pane with the
   selected pane, switching focus to the selected pane
 
+The appearance of the labels can be customized using
+[pane_select_font](../config/pane_select_font.md),
+[pane_select_font_size](../config/pane_select_font_size.md),
+[pane_select_fg_color](../config/pane_select_fg_color.md) and
+[pane_select_bg_color](../config/pane_select_bg_color.md).
+
 The selection alphabet defaults to the same value as
 [quick_select_alphabet](../config/quick_select_alphabet.md), but can be
 explicitly via the `alphabet` field:
