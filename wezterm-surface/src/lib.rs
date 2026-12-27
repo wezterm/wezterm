@@ -142,6 +142,24 @@ struct DiffState {
     /// Tracking the cursor and attributes in this way helps to coalesce
     /// lines of text into simpler strings.
     attr: Option<CellAttributes>,
+    /// The text of the last cell written.
+    /// Used to check whether the next cell's text would join its grapheme.
+    last_text: String,
+}
+
+/// Whether `next`, written right after `previous`, would merge with it
+/// into a single grapheme.
+/// For example: an emoji then a skin-tone modifier, two regional
+/// indicators, or a letter then a combining mark.
+fn joins_grapheme(previous: &str, next: &str) -> bool {
+    if previous.is_empty() || next.is_empty() {
+        return false;
+    }
+    let mut joined = String::with_capacity(previous.len() + next.len());
+    joined.push_str(previous);
+    joined.push_str(next);
+    Graphemes::new(&joined).count()
+        < Graphemes::new(previous).count() + Graphemes::new(next).count()
 }
 
 impl DiffState {
@@ -156,8 +174,16 @@ impl DiffState {
 
     #[inline]
     fn set_cell(&mut self, col_num: usize, row_num: usize, other_cell: CellRef) {
+        // If this cell's text would join the previous cell's grapheme,
+        // move the cursor to it explicitly.
+        // That keeps the two cells apart for whatever reads the changes.
+        let joins = joins_grapheme(&self.last_text, other_cell.str());
+        self.last_text.clear();
+        self.last_text.push_str(other_cell.str());
         self.cursor = match self.cursor.take() {
-            Some((cursor_row, cursor_col)) if cursor_row == row_num && cursor_col == col_num => {
+            Some((cursor_row, cursor_col))
+                if cursor_row == row_num && cursor_col == col_num && !joins =>
+            {
                 // It is on the current column, so we don't need
                 // to explicitly move it.  Move the cursor by the
                 // width of the text we're about to add.
@@ -1807,6 +1833,71 @@ mod test {
                     )))
                     .clone()
             ),]]
+        );
+    }
+
+    /// The graphemes each cell of the first line holds, by column, blanks left out.
+    fn graphemes(surface: &Surface) -> Vec<(usize, String)> {
+        surface.screen_lines()[0]
+            .visible_cells()
+            .filter(|cell| cell.str() != " ")
+            .map(|cell| (cell.cell_index(), cell.str().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn cells_whose_graphemes_would_join_are_drawn_apart() {
+        // A program can put graphemes in separate cells that would merge
+        // into one if written back to back, e.g. an emoji then a skin-tone
+        // modifier, or two regional indicators.
+        // The diff must keep each one in its own cell.
+        let mut line = Line::with_width(10, 0);
+        for (idx, text) in [(0, "👍"), (2, "🏽"), (4, "🇸"), (6, "🇪")] {
+            line.set_cell(
+                idx,
+                Cell::new_grapheme_with_width(text, 2, CellAttributes::default()),
+                0,
+            );
+        }
+        line.set_cell(8, Cell::new('x', CellAttributes::default()), 0);
+
+        let mut surface = Surface::new(10, 1);
+        let changes = surface.diff_lines(vec![&line]);
+        surface.add_changes(changes);
+        let expected: Vec<(usize, String)> = [(0, "👍"), (2, "🏽"), (4, "🇸"), (6, "🇪"), (8, "x")]
+            .iter()
+            .map(|(idx, text)| (*idx, text.to_string()))
+            .collect();
+        assert_eq!(graphemes(&surface), expected);
+    }
+
+    #[test]
+    fn cells_whose_graphemes_stay_apart_are_drawn_in_one_run() {
+        let mut line = Line::with_width(6, 0);
+        line.set_cell(
+            0,
+            Cell::new_grapheme_with_width("👍🏽", 2, CellAttributes::default()),
+            0,
+        );
+        line.set_cell(
+            2,
+            Cell::new_grapheme("e\u{301}", CellAttributes::default(), None),
+            0,
+        );
+        line.set_cell(3, Cell::new('x', CellAttributes::default()), 0);
+
+        let surface = Surface::new(6, 1);
+        let changes = surface.diff_lines(vec![&line]);
+        assert_eq!(
+            changes,
+            vec![
+                Change::CursorPosition {
+                    x: Position::Absolute(0),
+                    y: Position::Absolute(0),
+                },
+                Change::AllAttributes(CellAttributes::default()),
+                Change::Text("👍🏽e\u{301}x".to_string()),
+            ]
         );
     }
 }
