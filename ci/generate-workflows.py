@@ -1,8 +1,23 @@
 #!/usr/bin/env python3
-import os
-import sys
+# Generate the per-target GitHub Actions workflows into .github/workflows/gen_*.yml.
+# The target matrix and job templates live here; the generated YAML is checked in.
+
+from __future__ import annotations
+
+import abc
 import glob
+import importlib
+import os
+import typing as ty
+from collections.abc import Callable
 from copy import deepcopy
+from typing import TextIO
+
+# The build from this target will be pushed to the gemfury APT repo
+GEMFURY_TARGET = "ubuntu:22.04"
+# The build from this target will be baked into the AppImage
+# This target is also used for updating the flathub & linuxbrew repos
+APPIMAGE_TARGET = "ubuntu:26.04"
 
 TRIGGER_PATHS = [
     "**/*.rs",
@@ -45,7 +60,8 @@ TRIGGER_PATHS_WIN = [
 ]
 
 
-def yv(v, depth=0):
+def yaml_scalar(v: object, depth: int = 0) -> str:
+    """Render v as a YAML scalar, indenting block scalars by depth levels."""
     if v is True:
         return "true"
     if v is False:
@@ -57,33 +73,79 @@ def yv(v, depth=0):
         if "\n" in v:
             indent = "  " * depth
             result = ""
-            for l in v.splitlines():
-                result = result + "\n" + (f"{indent}{l}" if l else "")
+            for line in v.splitlines():
+                result = result + "\n" + (f"{indent}{line}" if line else "")
             return "|" + result
         # This is hideous
         if '"' in v:
             return "'" + v + "'"
         return '"' + v + '"'
 
-    return v
+    return str(v)
 
 
-class Step(object):
-    def render(self, f, depth=0):
-        raise NotImplementedError(repr(self))
+class CacheParams(ty.TypedDict):
+    """Parameters for the actions/cache action."""
+
+    path: str
+    key: str
+
+
+class SccacheParams(ty.TypedDict):
+    """Parameters for the sccache action."""
+
+    version: str
+
+
+class CheckoutParams(ty.TypedDict):
+    """Parameters for the actions/checkout action."""
+
+    submodules: ty.NotRequired[str]
+
+
+InstallCrateParams = ty.TypedDict(
+    "InstallCrateParams",
+    {
+        "crate": str,
+        "cache-key": str,
+        "version": ty.NotRequired[str],
+    },
+)
+
+
+class Step(abc.ABC):
+    """A single workflow step that renders itself as a YAML list item."""
+
+    name: str
+
+    @abc.abstractmethod
+    def render(self, f: TextIO, depth: int = 0) -> None:
+        """Write this step as YAML to f, indented by depth levels."""
 
 
 class RunStep(Step):
-    def __init__(self, name, run, shell="bash", env=None, condition=None):
+    run: str
+    shell: str
+    env: dict[str, str] | None
+    condition: str | None
+
+    def __init__(
+        self,
+        name: str,
+        run: str,
+        shell: str = "bash",
+        env: dict[str, str] | None = None,
+        condition: str | None = None,
+    ) -> None:
         self.name = name
         self.run = run
         self.shell = shell
         self.env = env
         self.condition = condition
 
-    def render(self, f, depth=0):
+    def render(self, f: TextIO, depth: int = 0) -> None:
         indent = "  " * depth
-        f.write(f"{indent}- name: {yv(self.name)}\n")
+        f.write(f"{indent}- name: {yaml_scalar(self.name)}\n")
         if self.condition:
             f.write(f"{indent}  if: {self.condition}\n")
         if self.env:
@@ -98,21 +160,41 @@ class RunStep(Step):
 
         run = self.run
 
-        f.write(f"{indent}  run: {yv(run, depth + 2)}\n")
+        f.write(f"{indent}  run: {yaml_scalar(run, depth + 2)}\n")
 
 
 class ActionStep(Step):
-    def __init__(self, name, action, params=None, env=None, condition=None, id=None):
+    action: str
+    comment: str | None
+    params: ty.Mapping[str, object] | None
+    env: dict[str, str] | None
+    condition: str | None
+    id: str | None
+
+    def __init__(
+        self,
+        name: str,
+        action: str,
+        params: ty.Mapping[str, object] | None = None,
+        env: dict[str, str] | None = None,
+        condition: str | None = None,
+        id: str | None = None,
+        comment: str | None = None,
+    ) -> None:
         self.name = name
         self.action = action
+        self.comment = comment
         self.params = params
         self.env = env
         self.condition = condition
         self.id = id
 
-    def render(self, f, depth=0):
+    def render(self, f: TextIO, depth: int = 0) -> None:
         indent = "  " * depth
-        f.write(f"{indent}- name: {yv(self.name)}\n")
+        if self.comment:
+            for line in self.comment.splitlines():
+                f.write(f"{indent}# {line}\n".replace("# \n", "#\n"))
+        f.write(f"{indent}- name: {yaml_scalar(self.name)}\n")
         f.write(f"{indent}  uses: {self.action}\n")
         if self.id:
             f.write(f"{indent}  id: {self.id}\n")
@@ -121,40 +203,57 @@ class ActionStep(Step):
         if self.params:
             f.write(f"{indent}  with:\n")
             for k, v in self.params.items():
-                f.write(f"{indent}    {k}: {yv(v, depth + 3)}\n")
+                f.write(f"{indent}    {k}: {yaml_scalar(v, depth + 3)}\n")
         if self.env:
             f.write(f"{indent}  env:\n")
             for k, v in self.env.items():
-                f.write(f"{indent}    {k}: {yv(v, depth + 3)}\n")
+                f.write(f"{indent}    {k}: {yaml_scalar(v, depth + 3)}\n")
 
 
 class CacheStep(ActionStep):
-    def __init__(self, name, path, key, id=None):
-        super().__init__(
-            name, action="actions/cache@v4", params={"path": path, "key": key}, id=id
-        )
+    def __init__(self, name: str, path: str, key: str, id: str | None = None) -> None:
+        params: CacheParams = {"path": path, "key": key}
+        super().__init__(name, action="actions/cache@v4", params=params, id=id)
+
+
+WINDOWS_SCCACHE_PIN_COMMENT = """\
+sccache is pinned to v0.16.0 on Windows. sccache 0.17 and later expand
+cargo's rustc argfile and then spawn rustc with the full command line,
+which is over the Windows limit when building `mux` and fails with
+"The filename or extension is too long" (os error 206).
+Remove the pin once a fixed sccache is released:
+https://github.com/mozilla/sccache/issues/2787"""
 
 
 class SccacheStep(ActionStep):
-    def __init__(self, name):
-        super().__init__(name, action="mozilla-actions/sccache-action@v0.0.9")
+    def __init__(
+        self, name: str, version: str | None = None, comment: str | None = None
+    ) -> None:
+        params: SccacheParams | None = {"version": version} if version else None
+        super().__init__(
+            name,
+            action="mozilla-actions/sccache-action@v0.0.9",
+            params=params,
+            comment=comment,
+        )
 
 
 class CheckoutStep(ActionStep):
-    def __init__(self, name="checkout repo", submodules=True, container=None):
-        params = {}
+    def __init__(
+        self,
+        name: str = "checkout repo",
+        submodules: bool = True,
+        container: str | None = None,
+    ) -> None:
+        params: CheckoutParams = {}
         if submodules:
             params["submodules"] = "recursive"
-        # Newer versions of the checkout action use a binary-incompatible node
-        # binary, so we are pinned back on v3
-        # https://github.com/actions/checkout/issues/1442
-        version = "v3" if container is not None and "centos7" in container else "v4"
-        super().__init__(name, action=f"actions/checkout@{version}", params=params)
+        super().__init__(name, action="actions/checkout@v5", params=params)
 
 
 class InstallCrateStep(ActionStep):
-    def __init__(self, crate: str, key: str, version=None):
-        params = {"crate": crate, "cache-key": key}
+    def __init__(self, crate: str, key: str, version: str | None = None) -> None:
+        params: InstallCrateParams = {"crate": crate, "cache-key": key}
         if version is not None:
             params["version"] = version
         super().__init__(
@@ -164,31 +263,58 @@ class InstallCrateStep(ActionStep):
         )
 
 
-class Job(object):
-    def __init__(self, runs_on, container=None, steps=None, env=None):
-        self.runs_on = runs_on
-        self.container = container
-        self.steps = steps
-        self.env = env
+class Job:
+    """A workflow job holding an ordered list of steps."""
 
-    def render(self, f, depth=0):
-        f.write("\n    steps:\n")
-        for s in self.steps:
-            s.render(f, depth)
+    runs_on: str
+    container: str | None
+    steps: list[Step]
+    env: dict[str, str] | None
 
-
-class Target(object):
     def __init__(
         self,
-        name=None,
-        os="ubuntu-latest",
-        container=None,
-        bootstrap_git=False,
-        rust_target=None,
-        continuous_only=False,
-        app_image=False,
-        is_tag=False,
-    ):
+        runs_on: str,
+        container: str | None = None,
+        steps: list[Step] | None = None,
+        env: dict[str, str] | None = None,
+    ) -> None:
+        self.runs_on = runs_on
+        self.container = container
+        self.steps = steps or []
+        self.env = env
+
+    def render(self, f: TextIO, depth: int = 0) -> None:
+        f.write("\n    steps:\n")
+        for index, step in enumerate(self.steps):
+            # Steps are separated by a blank line; the first one has none.
+            if index > 0:
+                f.write("\n")
+            step.render(f, depth)
+
+
+class Target:
+    """One build target, rendering the jobs and steps its platform needs."""
+
+    name: str
+    os: str
+    container: str | None
+    bootstrap_git: bool
+    rust_target: str | None
+    continuous_only: bool
+    app_image: bool
+    env: dict[str, str]
+    is_tag: bool
+
+    def __init__(
+        self,
+        name: str | None = None,
+        os: str = "ubuntu-latest",
+        container: str | None = None,
+        bootstrap_git: bool = False,
+        rust_target: str | None = None,
+        continuous_only: bool = False,
+        is_tag: bool = False,
+    ) -> None:
         if not name:
             if container:
                 name = container
@@ -200,48 +326,48 @@ class Target(object):
         self.bootstrap_git = bootstrap_git
         self.rust_target = rust_target
         self.continuous_only = continuous_only
-        self.app_image = app_image
+        self.app_image = container == APPIMAGE_TARGET
         self.env = {}
         self.is_tag = is_tag
 
-    def render_env(self, f, depth=0):
+    def render_env(self, f: TextIO, depth: int = 0) -> None:
         self.global_env()
         if self.env:
             indent = "    "
             f.write(f"{indent}env:\n")
             for k, v in self.env.items():
-                f.write(f"{indent}  {k}: {yv(v, depth + 3)}\n")
+                f.write(f"{indent}  {k}: {yaml_scalar(v, depth + 3)}\n")
 
-    def uses_yum(self):
+    def uses_yum(self) -> bool:
         if "fedora" in self.name:
             return True
         if "centos" in self.name:
             return True
         return False
 
-    def uses_apt(self):
+    def uses_apt(self) -> bool:
         if "ubuntu" in self.name:
             return True
         if "debian" in self.name:
             return True
         return False
 
-    def uses_apk(self):
+    def uses_apk(self) -> bool:
         if "alpine" in self.name:
             return True
         return False
 
-    def uses_zypper(self):
+    def uses_zypper(self) -> bool:
         if "suse" in self.name:
             return True
         return False
 
-    def needs_sudo(self):
+    def needs_sudo(self) -> bool:
         if not self.container and self.uses_apt():
             return True
         return False
 
-    def install_system_package(self, name):
+    def install_system_package(self, name: str) -> list[Step]:
         installer = None
         if self.uses_yum():
             installer = "yum"
@@ -260,35 +386,36 @@ class Target(object):
         else:
             return [RunStep(f"Install {name}", f"{installer} install -y {name}")]
 
-    def install_curl(self):
+    def install_curl(self) -> list[Step]:
         if (
             self.uses_yum()
             or self.uses_apk()
             or self.uses_zypper()
             or (self.uses_apt() and self.container)
         ):
-            if "centos:stream9" in self.container:
+            if self.container and "centos:stream9" in self.container:
                 return self.install_system_package("curl-minimal")
             else:
                 return self.install_system_package("curl")
         return []
 
-    def install_openssh_server(self):
-        steps = []
+    def install_openssh_server(self) -> list[Step]:
+        steps: list[Step] = []
         if (
             self.uses_yum()
             or self.uses_zypper()
             or (self.uses_apt() and self.container)
         ):
             steps += [
-                RunStep("Ensure /run/sshd exists", "mkdir -p /run/sshd")
-            ] + self.install_system_package("openssh-server")
+                RunStep("Ensure /run/sshd exists", "mkdir -p /run/sshd"),
+                *self.install_system_package("openssh-server")
+            ]
         if self.uses_apk():
             steps += self.install_system_package("openssh")
         return steps
 
-    def install_newer_compiler(self):
-        steps = []
+    def install_newer_compiler(self) -> list[Step]:
+        steps: list[Step] = []
         if self.name == "centos7":
             steps.append(
                 RunStep(
@@ -304,8 +431,8 @@ class Target(object):
             )
         return steps
 
-    def install_git(self):
-        steps = []
+    def install_git(self) -> list[Step]:
+        steps: list[Step] = []
         if self.bootstrap_git:
             GIT_VERS = "2.26.2"
             steps.append(
@@ -353,13 +480,11 @@ ln -s /usr/local/git/bin/git /usr/local/bin/git""",
 
         return steps
 
-    def install_rust(self, cache=True, toolchain="stable"):
-        salt = "2"
-        key_prefix = f"{self.name}-{self.rust_target}-{salt}-${{{{ runner.os }}}}"
-        params = dict()
+    def install_rust(self, cache: bool = True, toolchain: str = "stable") -> list[Step]:
+        params: dict[str, str] = {}
         if self.rust_target:
             params["target"] = self.rust_target
-        steps = []
+        steps: list[Step] = []
         # Manually setup rust toolchain in CentOS7 curl is too old for the action
         if "centos7" in self.name:
             steps += [
@@ -401,8 +526,18 @@ rustup default {toolchain}
             ]
         if cache:
             steps += [
-                SccacheStep(name="Compile with sccache"),
-                # Cache vendored dependecies
+                SccacheStep(
+                    name="Compile with sccache",
+                    **(
+                        {
+                            "version": "v0.16.0",
+                            "comment": WINDOWS_SCCACHE_PIN_COMMENT,
+                        }
+                        if "windows" in self.name
+                        else {}
+                    ),
+                ),
+                # Cache vendored dependencies
                 CacheStep(
                     name="Cache Rust Dependencies",
                     path="vendor\n.cargo/config",
@@ -411,14 +546,14 @@ rustup default {toolchain}
                 ),
                 # Vendor dependencies
                 RunStep(
-                    name="Vendor dependecies",
+                    name="Vendor dependencies",
                     condition="steps.cache-cargo-vendor.outputs.cache-hit != 'true'",
                     run="cargo vendor --locked --versioned-dirs >> .cargo/config",
                 ),
             ]
         return steps
 
-    def install_system_deps(self):
+    def install_system_deps(self) -> list[Step]:
         if "win" in self.name:
             return []
         sudo = "sudo -n " if self.needs_sudo() else ""
@@ -429,19 +564,19 @@ rustup default {toolchain}
             )
         ]
 
-    def fixup_windows_path(self, cmd):
+    def fixup_windows_path(self, cmd: str) -> str:
         if "win" in self.name:
             return "PATH C:\\Strawberry\\perl\\bin;%PATH%\n" + cmd
         return cmd
 
-    def build_all_release(self):
+    def build_all_release(self) -> list[Step]:
         bin_crates = [
             "wezterm",
             "wezterm-gui",
             "wezterm-mux-server",
             "strip-ansi-escapes",
         ]
-        steps = []
+        steps: list[Step] = []
         for bin in bin_crates:
             if "win" in self.name:
                 steps += [
@@ -475,13 +610,16 @@ rustup default {toolchain}
                 ]
         return steps
 
-    def test_all(self):
-        run = "cargo nextest run --all --no-fail-fast"
+    def test_all(self) -> list[Step]:
+        target = ""
         if "macos" in self.name:
-            run += " --target=x86_64-apple-darwin"
+            target = " --target=x86_64-apple-darwin"
+        prefix = ""
         if self.name == "centos7":
-            run = "source /opt/rh/devtoolset-9/enable\n" + run
-        return [
+            prefix = "source /opt/rh/devtoolset-9/enable\n"
+        run = prefix + "cargo nextest run --all --no-fail-fast" + target
+        run_no_std = prefix + "cargo nextest run -p wezterm-escape-parser" + target
+        steps: list[Step] = [
             # Install cargo-nextest
             InstallCrateStep("cargo-nextest", key=self.name),
             # Run tests
@@ -489,9 +627,14 @@ rustup default {toolchain}
             if "win" in self.name
             else RunStep(name="Test", run=run),
         ]
+        if "win" not in self.name:
+            steps += [
+                RunStep(name="Test wezterm-escape-parser (no_std)", run=run_no_std)
+            ]
+        return steps
 
-    def package(self, trusted=False):
-        steps = []
+    def package(self, trusted: bool = False) -> list[Step]:
+        steps: list[Step] = []
         deploy_env = None
         if trusted and ("mac" in self.name):
             deploy_env = {
@@ -503,20 +646,21 @@ rustup default {toolchain}
             }
         steps = [RunStep("Package", "bash ci/deploy.sh", env=deploy_env)]
         if self.app_image:
-            # AppImage needs fuse
+            # AppImage needs fuse and the file command
             steps += self.install_system_package("libfuse2")
+            steps += self.install_system_package("file")
             steps.append(RunStep("Source Tarball", "bash ci/source-archive.sh"))
             steps.append(RunStep("Build AppImage", "bash ci/appimage.sh"))
         return steps
 
-    def upload_artifact(self):
-        steps = []
+    def upload_artifact(self) -> list[Step]:
+        steps: list[Step] = []
 
         if self.uses_yum():
             steps.append(
                 RunStep(
                     "Move RPM",
-                    f"mv ~/rpmbuild/RPMS/*/*.rpm .",
+                    "mv ~/rpmbuild/RPMS/*/*.rpm .",
                 )
             )
         elif self.uses_apk():
@@ -529,7 +673,7 @@ rustup default {toolchain}
                 # Move it to the repo dir
                 RunStep(
                     "Move APKs",
-                    f"mv ~/packages/wezterm/x86_64/*.apk .",
+                    "mv ~/packages/wezterm/x86_64/*.apk .",
                 ),
                 # Move and rename the keys
                 RunStep(
@@ -541,24 +685,24 @@ rustup default {toolchain}
             steps.append(
                 RunStep(
                     "Move RPM",
-                    f"mv /usr/src/packages/RPMS/*/*.rpm .",
+                    "mv /usr/src/packages/RPMS/*/*.rpm .",
                 )
             )
 
         patterns = self.asset_patterns()
-        glob = " ".join(patterns)
         paths = "\n".join(patterns)
 
-        return steps + [
+        return [
+            *steps,
             ActionStep(
                 "Upload artifact",
-                action="actions/upload-artifact@v4",
+                action="actions/upload-artifact@v7",
                 params={"name": self.name, "path": paths},
             ),
         ]
 
-    def asset_patterns(self):
-        patterns = []
+    def asset_patterns(self) -> list[str]:
+        patterns: list[str] = []
         if self.uses_yum() or self.uses_zypper():
             patterns += ["wezterm-*.rpm"]
         elif "win" in self.name:
@@ -578,8 +722,8 @@ rustup default {toolchain}
             #patterns.append("*.zsync") broken upstream: <https://github.com/linuxdeploy/linuxdeploy/issues/309>
         return patterns
 
-    def upload_artifact_nightly(self):
-        steps = []
+    def upload_artifact_nightly(self) -> list[Step]:
+        steps: list[Step] = []
 
         if self.uses_yum() or self.uses_zypper():
 
@@ -608,19 +752,19 @@ rustup default {toolchain}
             )
 
         patterns = self.asset_patterns()
-        glob = " ".join(patterns)
         paths = "\n".join(patterns)
 
-        return steps + [
+        return [
+            *steps,
             ActionStep(
                 "Upload artifact",
-                action="actions/upload-artifact@v4",
+                action="actions/upload-artifact@v7",
                 params={"name": self.name, "path": paths, "retention-days": 5},
             ),
         ]
 
-    def upload_asset_nightly(self):
-        steps = []
+    def upload_asset_nightly(self) -> list[Step]:
+        steps: list[Step] = []
 
         patterns = self.asset_patterns()
         checksum = RunStep(
@@ -631,11 +775,11 @@ rustup default {toolchain}
         patterns.append("*.sha256")
         glob = " ".join(patterns)
 
-        if self.container == "ubuntu:22.04":
+        if self.container == GEMFURY_TARGET:
             steps += [
                 RunStep(
                     "Upload to gemfury",
-                    f"for f in wezterm*.deb ; do curl -i -F package=@$f https://$FURY_TOKEN@push.fury.io/wez/ ; done",
+                    "for f in wezterm*.deb ; do curl -i -F package=@$f https://$FURY_TOKEN@push.fury.io/wez/ ; done",
                     env={"FURY_TOKEN": "${{ secrets.FURY_TOKEN }}"},
                 ),
             ]
@@ -643,7 +787,7 @@ rustup default {toolchain}
         return [
             ActionStep(
                 "Download artifact",
-                action="actions/download-artifact@v4",
+                action="actions/download-artifact@v8",
                 params={"name": self.name},
             ),
             checksum,
@@ -652,10 +796,11 @@ rustup default {toolchain}
                 f"bash ci/retry.sh gh release upload --clobber nightly {glob}",
                 env={"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
             ),
-        ] + steps
+            *steps
+        ]
 
-    def upload_asset_tag(self):
-        steps = []
+    def upload_asset_tag(self) -> list[Step]:
+        steps: list[Step] = []
 
         patterns = self.asset_patterns()
         checksum = RunStep(
@@ -666,19 +811,20 @@ rustup default {toolchain}
         patterns.append("*.sha256")
         glob = " ".join(patterns)
 
-        if self.container == "ubuntu:22.04":
+        if self.container == GEMFURY_TARGET:
             steps += [
                 RunStep(
                     "Upload to gemfury",
-                    f"for f in wezterm*.deb ; do curl -i -F package=@$f https://$FURY_TOKEN@push.fury.io/wez/ ; done",
+                    "for f in wezterm*.deb ; do curl -i -F package=@$f https://$FURY_TOKEN@push.fury.io/wez/ ; done",
                     env={"FURY_TOKEN": "${{ secrets.FURY_TOKEN }}"},
                 ),
             ]
 
-        return steps + [
+        return [
+            *steps,
             ActionStep(
                 "Download artifact",
-                action="actions/download-artifact@v4",
+                action="actions/download-artifact@v8",
                 params={"name": self.name},
             ),
             checksum,
@@ -698,13 +844,13 @@ rustup default {toolchain}
             ),
         ]
 
-    def create_flathub_pr(self):
+    def create_flathub_pr(self) -> list[Step]:
         if not self.app_image:
             return []
         return [
             ActionStep(
                 "Checkout flathub/org.wezfurlong.wezterm",
-                action="actions/checkout@v4",
+                action="actions/checkout@v5",
                 params={
                     "repository": "flathub/org.wezfurlong.wezterm",
                     "path": "flathub",
@@ -724,13 +870,13 @@ rustup default {toolchain}
             ),
         ]
 
-    def create_winget_pr(self):
-        steps = []
+    def create_winget_pr(self) -> list[Step]:
+        steps: list[Step] = []
         if "windows" in self.name:
             steps += [
                 ActionStep(
                     "Checkout winget-pkgs",
-                    action="actions/checkout@v4",
+                    action="actions/checkout@v5",
                     params={
                         "repository": "wez/winget-pkgs",
                         "path": "winget-pkgs",
@@ -760,13 +906,13 @@ rustup default {toolchain}
 
         return steps
 
-    def update_homebrew_tap(self):
-        steps = []
+    def update_homebrew_tap(self) -> list[Step]:
+        steps: list[Step] = []
         if "macos" in self.name:
             steps += [
                 ActionStep(
                     "Checkout homebrew tap",
-                    action="actions/checkout@v4",
+                    action="actions/checkout@v5",
                     params={
                         "repository": "wez/homebrew-wezterm",
                         "path": "homebrew-wezterm",
@@ -790,7 +936,7 @@ rustup default {toolchain}
             steps += [
                 ActionStep(
                     "Checkout linuxbrew tap",
-                    action="actions/checkout@v4",
+                    action="actions/checkout@v5",
                     params={
                         "repository": "wez/homebrew-wezterm-linuxbrew",
                         "path": "linuxbrew-wezterm",
@@ -813,7 +959,7 @@ rustup default {toolchain}
 
         return steps
 
-    def global_env(self):
+    def global_env(self) -> None:
         self.env["CARGO_INCREMENTAL"] = "0"
         self.env["SCCACHE_GHA_ENABLED"] = "true"
         self.env["RUSTC_WRAPPER"] = "sccache"
@@ -823,10 +969,9 @@ rustup default {toolchain}
             self.env["RUSTFLAGS"] = "-C target-feature=-crt-static"
         if "win" in self.name:
             self.env["RUSTUP_WINDOWS_PATH_ADD_BIN"] = "1"
-        return
 
-    def prep_environment(self, cache=True):
-        steps = []
+    def prep_environment(self) -> list[Step]:
+        steps: list[Step] = []
         sudo = "sudo -n " if self.needs_sudo() else ""
         if self.uses_apt():
             if self.container:
@@ -840,18 +985,17 @@ rustup default {toolchain}
                 RunStep("Update APT", f"{sudo}apt update"),
             ]
 
-        if self.uses_zypper():
-            if self.container:
-                steps += [
-                    RunStep(
-                        "Seed GITHUB_PATH to work around possible @action/core bug",
-                        f'echo "$PATH:/bin:/usr/bin" >> $GITHUB_PATH',
-                    ),
-                    RunStep(
-                        "Install util-linux",
-                        "zypper install -y util-linux",
-                    ),
-                ]
+        if self.uses_zypper() and self.container:
+            steps += [
+                RunStep(
+                    "Seed GITHUB_PATH to work around possible @action/core bug",
+                    'echo "$PATH:/bin:/usr/bin" >> $GITHUB_PATH',
+                ),
+                RunStep(
+                    "Install util-linux",
+                    "zypper install -y util-linux",
+                ),
+            ]
         if self.container:
             if ("fedora" in self.container) or (
                 ("centos" in self.container) and ("centos7" not in self.container)
@@ -907,20 +1051,19 @@ rustup default {toolchain}
         steps += self.install_git()
         steps += self.install_curl()
 
-        if self.uses_apt():
-            if self.container:
-                steps += [
-                    RunStep("Update APT", f"{sudo}apt update"),
-                ]
+        if self.uses_apt() and self.container:
+            steps += [
+                RunStep("Update APT", f"{sudo}apt update"),
+            ]
 
         steps += self.install_openssh_server()
         steps += self.checkout()
         # We should be able to cache mac builds now?
-        steps += self.install_rust()  # cache="mac" not in self.name)
+        steps += self.install_rust()
         steps += self.install_system_deps()
         return steps
 
-    def pull_request(self):
+    def pull_request(self) -> tuple[Job, Job | None]:
         steps = self.prep_environment()
         steps += self.build_all_release()
         steps += self.test_all()
@@ -937,8 +1080,8 @@ rustup default {toolchain}
             None,
         )
 
-    def checkout(self, submodules=True):
-        steps = []
+    def checkout(self, submodules: bool = True) -> list[Step]:
+        steps: list[Step] = []
         if self.container:
             steps += [
                 RunStep(
@@ -949,7 +1092,7 @@ rustup default {toolchain}
         steps += [CheckoutStep(submodules=submodules, container=self.container)]
         return steps
 
-    def continuous(self):
+    def continuous(self) -> tuple[Job, Job | None]:
         steps = self.prep_environment()
         steps += self.build_all_release()
         steps += self.test_all()
@@ -973,7 +1116,7 @@ rustup default {toolchain}
             uploader,
         )
 
-    def tag(self):
+    def tag(self) -> tuple[Job, Job | None]:
         steps = self.prep_environment()
         steps += self.build_all_release()
         steps += self.test_all()
@@ -1000,36 +1143,45 @@ rustup default {toolchain}
         )
 
 
-TARGETS = [
-    Target(container="ubuntu:20.04", continuous_only=True, app_image=True),
+TARGETS: list[Target] = [
     Target(container="ubuntu:22.04", continuous_only=True),
     Target(container="ubuntu:24.04", continuous_only=True),
-    # debian 8's wayland libraries are too old for wayland-client
-    # Target(container="debian:8.11", continuous_only=True, bootstrap_git=True),
-    # harfbuzz's C++ is too new for debian 9's toolchain
-    # Target(container="debian:9.12", continuous_only=True, bootstrap_git=True),
-    Target(container="debian:11", continuous_only=True),
+    Target(container="ubuntu:26.04", continuous_only=True),
     Target(container="debian:12", continuous_only=True),
     Target(name="centos9", container="quay.io/centos/centos:stream9"),
     Target(name="macos", os="macos-latest"),
     # https://fedoraproject.org/wiki/End_of_life?rd=LifeCycle/EOL
-    Target(container="fedora:39"),
-    Target(container="fedora:40"),
     Target(container="fedora:41"),
     # Target(container="alpine:3.15"),
 
-    # Windows is on 2022 for the time being due to
-    # https://github.com/actions/runner-images/issues/11644
-    Target(name="windows", os="windows-2022", rust_target="x86_64-pc-windows-msvc"),
+    Target(name="windows", os="windows-2025", rust_target="x86_64-pc-windows-msvc"),
 ]
 
 
-def generate_actions(namer, jobber, trigger, is_continuous, is_tag=False):
+def generate_actions(
+    namer: Callable[[Target], str],
+    jobber: Callable[[Target], tuple[Job, Job | None]],
+    trigger: str,
+    is_continuous: bool,
+    is_tag: bool = False,
+) -> None:
+    """Generate one workflow file per target, named by namer and populated by jobber.
+
+    Every target is deep-copied first, because the Target methods that build the
+    steps mutate it. Raises NotImplementedError when the target set is missing an
+    appimage or a gemfury target.
+    """
+    have_gemfury = False
+    have_appimage = False
     for t in TARGETS:
-        # Clone the definition, as some Target methods called
-        # in the body below have side effects that we don't
-        # want to bleed across into different schedule types
+        # Clone the definition, as some Target methods called in the body below have side effects
+        # that we don't want to bleed across into different schedule types
         t = deepcopy(t)
+
+        if t.app_image:
+            have_appimage = True
+        if t.container == GEMFURY_TARGET:
+            have_gemfury = True
 
         t.is_tag = is_tag
         # if t.continuous_only and not is_continuous:
@@ -1041,9 +1193,9 @@ def generate_actions(namer, jobber, trigger, is_continuous, is_tag=False):
         file_name = f".github/workflows/gen_{name}.yml"
         if job.container:
             if t.app_image:
-                container = f"container:\n      image: {yv(job.container)}\n      options: --privileged"
+                container = f"container:\n      image: {yaml_scalar(job.container)}\n      options: --privileged"
             else:
-                container = f"container: {yv(job.container)}"
+                container = f"container: {yaml_scalar(job.container)}"
 
         else:
             container = ""
@@ -1059,7 +1211,7 @@ def generate_actions(namer, jobber, trigger, is_continuous, is_tag=False):
         if t.app_image:
             trigger_paths += TRIGGER_PATHS_APPIMAGE
 
-        trigger_paths = "- " + "\n      - ".join(yv(p) for p in sorted(trigger_paths))
+        trigger_paths = "- " + "\n      - ".join(yaml_scalar(p) for p in sorted(trigger_paths))
         trigger_with_paths = trigger.replace("@PATHS@", trigger_paths)
 
         with open(file_name, "w") as f:
@@ -1068,7 +1220,7 @@ def generate_actions(namer, jobber, trigger, is_continuous, is_tag=False):
 {trigger_with_paths}
 jobs:
   build:
-    runs-on: {yv(job.runs_on)}
+    runs-on: {yaml_scalar(job.runs_on)}
     {container}
 """
             )
@@ -1098,15 +1250,20 @@ jobs:
 
         # Sanity check the yaml, if pyyaml is available
         try:
-            import yaml
+            yaml = importlib.import_module("yaml")
 
             with open(file_name) as f:
                 yaml.safe_load(f)
         except ImportError:
             pass
+    if not have_appimage:
+        raise NotImplementedError("no appimage target is present")
+    if not have_gemfury:
+        raise NotImplementedError("no gemfury target is present")
 
 
-def generate_pr_actions():
+def generate_pr_actions() -> None:
+    """Generate the per-target pull request workflows."""
     generate_actions(
         lambda t: f"{t.name}",
         lambda t: t.pull_request(),
@@ -1122,7 +1279,8 @@ on:
     )
 
 
-def continuous_actions():
+def continuous_actions() -> None:
+    """Generate the per-target scheduled continuous workflows."""
     generate_actions(
         lambda t: f"{t.name}_continuous",
         lambda t: t.continuous(),
@@ -1140,7 +1298,8 @@ on:
     )
 
 
-def tag_actions():
+def tag_actions() -> None:
+    """Generate the per-target release tag workflows."""
     generate_actions(
         lambda t: f"{t.name}_tag",
         lambda t: t.tag(),
@@ -1155,12 +1314,14 @@ on:
     )
 
 
-def remove_gen_actions():
+def remove_gen_actions() -> None:
+    """Delete every previously generated workflow file."""
     for name in glob.glob(".github/workflows/gen_*.yml"):
         os.remove(name)
 
 
-remove_gen_actions()
-generate_pr_actions()
-continuous_actions()
-tag_actions()
+if __name__ == "__main__":
+    remove_gen_actions()
+    generate_pr_actions()
+    continuous_actions()
+    tag_actions()

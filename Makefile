@@ -1,4 +1,4 @@
-.PHONY: all fmt build check test docs servedocs
+.PHONY: all fmt build check test docs servedocs cilint
 
 all: build
 
@@ -23,7 +23,11 @@ fmt:
 	cargo +nightly fmt
 
 docs:
-	ci/build-docs.sh
+	ci/make-docs.sh build
 
 servedocs:
-	ci/build-docs.sh serve
+	ci/make-docs.sh serve
+
+# Lint CI python scripts
+cilint:
+	ci/lint-ci-scripts.sh

@@ -1,7 +1,6 @@
 [package]
 name = "async_ossl"
 version = "0.1.0"
-authors = ["Wez Furlong <wez@wezfurlong.org>"]
 edition = "2018"
 resolver = "2"
 publish = false
@@ -11,9 +10,9 @@ publish = false
 [dependencies]
 async-io.workspace = true
 
-[target.'cfg(not(any(windows, target_os="macos")))'.dependencies]
+[target.'cfg(not(any(windows, target_os="macos", target_env="musl")))'.dependencies]
 openssl.workspace = true
 
-[target.'cfg(any(windows, target_os="macos"))'.dependencies]
+[target.'cfg(any(windows, target_os="macos", target_env="musl"))'.dependencies]
 openssl = { workspace = true, features=["vendored"] }
 

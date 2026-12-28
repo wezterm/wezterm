@@ -104,7 +104,7 @@ fn get_base_env() -> BTreeMap<OsString, EnvEntry> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
-        use winapi::um::processenv::ExpandEnvironmentStringsW;
+        use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
         use winreg::enums::{RegType, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         use winreg::types::FromRegValue;
         use winreg::{RegKey, RegValue};
@@ -787,9 +787,6 @@ mod tests {
     #[test]
     fn test_env() {
         let mut cmd = CommandBuilder::new("dummy");
-        let package_authors = cmd.get_env("CARGO_PKG_AUTHORS");
-        println!("package_authors: {:?}", package_authors);
-        assert!(package_authors == Some(OsStr::new("Wez Furlong")));
 
         cmd.env("foo key", "foo value");
         cmd.env("bar key", "bar value");

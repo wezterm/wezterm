@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -x
 set -e
 
@@ -16,6 +16,7 @@ if test -e /etc/os-release; then
   . /etc/os-release
 fi
 
+echo "OSTYPE is $OSTYPE"
 
 case $OSTYPE in
   darwin*)
@@ -100,7 +101,7 @@ case $OSTYPE in
     sed -e "s/@TAG@/$TAG_NAME/g" -e "s/@SHA256@/$SHA256/g" < ci/wezterm-homebrew-macos.rb.template > wezterm.rb
 
     ;;
-  msys)
+  msys|cygwin)
     zipdir=WezTerm-windows-$TAG_NAME
     if [[ "$BUILD_REASON" == "Schedule" ]] ; then
       zipname=WezTerm-windows-nightly.zip
@@ -125,7 +126,7 @@ case $OSTYPE in
     cp $TARGET_DIR/release/mesa/opengl32.dll \
         $zipdir/mesa
     7z a -tzip $zipname $zipdir
-    iscc.exe -DMyAppVersion=${TAG_NAME#nightly} -F${instname} ci/windows-installer.iss
+    iscc.exe -DMyAppVersion=${TAG_NAME#nightly} "-DTargetDir=$(cygpath -w "$(realpath "$TARGET_DIR")")" -F${instname} ci/windows-installer.iss
     ;;
   linux-gnu|linux)
     distro=$(lsb_release -is 2>/dev/null || sh -c "source /etc/os-release && echo \$NAME")
@@ -167,7 +168,7 @@ BuildRequires: Mesa-libEGL-devel
 %else
 BuildRequires: mesa-libEGL-devel
 %endif
-%if 0%{?fedora} >= 41
+%if 0%{?fedora} >= 41 && 0%{?fedora} < 45
 BuildRequires: openssl-devel-engine
 %endif
 Source0: wezterm-${TAR_NAME}.tar.gz

@@ -2,8 +2,9 @@ use super::*;
 use crate::bitmaps::*;
 use crate::connection::ConnectionOps;
 use crate::os::{xkeysyms, Connection, Window};
+use crate::scroll::ScrollAccumulator;
 use crate::{
-    Appearance, Clipboard, DeadKeyStatus, Dimensions, MouseButtons, MouseCursor, MouseEvent,
+    Appearance, Clipboard, CursorIcon, DeadKeyStatus, Dimensions, MouseButtons, MouseEvent,
     MouseEventKind, MousePress, Point, Rect, RequestedWindowGeometry, ResizeIncrement,
     ResolvedGeometry, ScreenPoint, ScreenRect, WindowDecorations, WindowEvent, WindowEventSender,
     WindowOps, WindowState,
@@ -25,7 +26,9 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use url::Url;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::{KeyCode, KeyEvent, KeyboardLedStatus, Modifiers};
+use wezterm_input_types::{
+    KeyCode, KeyEvent, KeyboardLedStatus, Modifiers, DEFAULT_SCROLL_LINES_PER_TICK,
+};
 use xcb::x::{Atom, PropMode};
 use xcb::{Event, Xid};
 
@@ -110,6 +113,7 @@ pub(crate) struct XWindowInner {
     dragging: bool,
     outstanding_configure_requests: usize,
     pending_finished_resizes: usize,
+    scroll: ScrollAccumulator,
 }
 
 /// <https://specifications.freedesktop.org/wm-spec/wm-spec-latest.html#idm46409506331616>
@@ -235,7 +239,7 @@ impl XWindowInner {
         Ok(())
     }
 
-    fn set_cursor(&mut self, cursor: Option<MouseCursor>) -> anyhow::Result<()> {
+    fn set_cursor(&mut self, cursor: Option<CursorIcon>) -> anyhow::Result<()> {
         self.cursors.set_cursor(self.window_id, cursor)
     }
 
@@ -451,16 +455,23 @@ impl XWindowInner {
                     return Ok(());
                 }
 
-                // Ideally this would be configurable, but it's currently a bit
-                // awkward to configure this layer, so let's just improve the
-                // default for now!
-                const LINES_PER_TICK: i16 = 5;
-
-                MouseEventKind::VertWheel(if b == 4 {
-                    LINES_PER_TICK
-                } else {
-                    -LINES_PER_TICK
-                })
+                let delta = self
+                    .config
+                    .mouse_scroll_lines_per_tick(DEFAULT_SCROLL_LINES_PER_TICK as f64);
+                let delta = if b == 4 { delta } else { -delta };
+                // NOTE: We only support vertical scrolling here.
+                self.scroll.add_frac(delta, 0.0);
+                let (lines, _) = self.scroll.take();
+                log::trace!(
+                    "x11 scroll: delta={} lines={} accum=({})",
+                    delta,
+                    lines,
+                    self.scroll
+                );
+                if lines == 0 {
+                    return Ok(());
+                }
+                MouseEventKind::VertScrollLines(lines)
             }
             _ => {
                 log::trace!("button {} is not implemented", detail);
@@ -568,7 +579,7 @@ impl XWindowInner {
         use xcb::XidNew;
         let conn = self.conn();
         let msgtype_name = conn.atom_name(msgtype);
-        let srcwin = unsafe { xcb::x::Window::new(data[0]) };
+        let srcwin = xcb::x::Window::new(data[0]);
         if msgtype == conn.atom_xdndenter {
             self.drag_and_drop.src_window = Some(srcwin);
             let moretypes = data[1] & 0x01 != 0;
@@ -578,7 +589,7 @@ impl XWindowInner {
                 self.drag_and_drop.src_types = data[2..]
                     .into_iter()
                     .filter(|&&x| x != 0)
-                    .map(|&x| unsafe { Atom::new(x) })
+                    .map(|&x| Atom::new(x))
                     .collect();
             } else {
                 self.drag_and_drop.src_types =
@@ -588,7 +599,7 @@ impl XWindowInner {
                         property: conn.atom_xdndtypelist,
                         r#type: xcb::x::ATOM_ATOM,
                         long_offset: 0,
-                        long_length: u32::max_value(),
+                        long_length: u32::MAX,
                     }) {
                         Ok(prop) => prop.value::<Atom>().to_vec(),
                         Err(err) => {
@@ -623,7 +634,7 @@ impl XWindowInner {
         } else if msgtype == conn.atom_xdndposition {
             self.drag_and_drop.time = data[3];
             let (x, y) = (data[2] >> 16 as u16, data[2] as u16);
-            self.drag_and_drop.src_action = unsafe { Atom::new(data[4]) };
+            self.drag_and_drop.src_action = Atom::new(data[4]);
             self.drag_and_drop.target_action = conn.atom_xdndactioncopy;
             log::trace!(
                 "ClientMessage {msgtype_name}, ({x}, {y}), timestamp: {}, action: {}",
@@ -778,7 +789,7 @@ impl XWindowInner {
                     }
                 } else if msg.r#type() == conn.atom_protocols {
                     if let ClientMessageData::Data32(data) = msg.data() {
-                        let protocol_atom = unsafe { Atom::new(data[0]) };
+                        let protocol_atom = Atom::new(data[0]);
                         log::trace!(
                             "ClientMessage {type_atom_name}/{}",
                             conn.atom_name(protocol_atom)
@@ -926,7 +937,12 @@ impl XWindowInner {
             conn.send_request_no_reply(&xcb::x::SetSelectionOwner {
                 owner: xcb::x::Window::none(),
                 selection,
-                time: self.copy_and_paste.time,
+                // We use CURRENT_TIME rather than self.copy_and_paste.time here, because that field
+                // only advances on key/button events on *this* window, so for a window that hasn't
+                // been interacted with recently it lags behind the selection's lastTimeChanged.
+                // The X server ignores SetSelectionOwner with time before lastTimeChanged, so
+                // clipboard updates without explicit interaction (OSC 52) would never be accepted.
+                time: xcb::x::CURRENT_TIME,
             })?;
         } else if we_own_it {
             log::trace!(
@@ -937,7 +953,8 @@ impl XWindowInner {
             conn.send_request_no_reply(&xcb::x::SetSelectionOwner {
                 owner: self.window_id,
                 selection,
-                time: self.copy_and_paste.time,
+                // See note about CURRENT_TIME in the other branch above.
+                time: xcb::x::CURRENT_TIME,
             })?;
         } else {
             log::trace!(
@@ -1101,7 +1118,7 @@ impl XWindowInner {
                 property: selection.property(),
                 r#type: selection.target(),
                 long_offset: 0,
-                long_length: u32::max_value(),
+                long_length: u32::MAX,
             }) {
                 Ok(prop) => {
                     if let Some(mut promise) = self.copy_and_paste.request_mut(clipboard).take() {
@@ -1143,7 +1160,7 @@ impl XWindowInner {
                     property: selection.property(),
                     r#type: selection.target(),
                     long_offset: 0,
-                    long_length: u32::max_value(),
+                    long_length: u32::MAX,
                 }) {
                     Ok(prop) => {
                         if selection.target() == conn.atom_utf8_string {
@@ -1499,6 +1516,7 @@ impl XWindow {
                 dragging: false,
                 outstanding_configure_requests: 0,
                 pending_finished_resizes: 0,
+                scroll: ScrollAccumulator::default(),
             }))
         };
 
@@ -1854,7 +1872,7 @@ impl XWindowInner {
         // https://specifications.freedesktop.org/wm-spec/wm-spec-1.3.html#idm44927025355360
         // says that this is an array of 32bit ARGB data.
         // The first two elements are width, height, with the remainder
-        // being the the row data, left-to-right, top-to-bottom.
+        // being the row data, left-to-right, top-to-bottom.
         let mut icon_data = Vec::with_capacity((2 + (width * height)) * 4);
         icon_data.push(width as u32);
         icon_data.push(height as u32);
@@ -2028,7 +2046,7 @@ impl WindowOps for XWindow {
         });
     }
 
-    fn set_cursor(&self, cursor: Option<MouseCursor>) {
+    fn set_cursor(&self, cursor: Option<CursorIcon>) {
         XConnection::with_window_inner(self.0, move |inner| {
             let _ = inner.set_cursor(cursor);
             Ok(())

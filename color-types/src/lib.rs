@@ -164,7 +164,9 @@ fn linear_f32_to_srgb8_using_table(f: f32) -> u8 {
     let minval = f32::from_bits(MINVAL);
     let almost_one = f32::from_bits(ALMOST_ONE);
 
-    let f = if f < minval {
+    // NaN fails every comparison below, so it has to be clamped explicitly.
+    // Otherwise its bit pattern would index past the end of the table.
+    let f = if f.is_nan() || f < minval {
         minval
     } else if f > almost_one {
         almost_one
@@ -1178,6 +1180,21 @@ mod tests {
 
         let grey = SrgbaTuple::from_str("rgb:f0f0/f0f0/f0f0").unwrap();
         assert_eq!(grey.to_rgb_string(), "#f0f0f0");
+    }
+
+    #[test]
+    fn linear_to_srgb8_handles_nan_and_out_of_range() {
+        for nan in [f32::NAN, -f32::NAN] {
+            assert_eq!(linear_f32_to_srgb8(nan), 0);
+            let pixel = LinearRgba::with_components(nan, nan, nan, nan).srgba_pixel();
+            assert_eq!(pixel.as_rgba(), (0, 0, 0, 0));
+        }
+        assert_eq!(linear_f32_to_srgb8(f32::NEG_INFINITY), 0);
+        assert_eq!(linear_f32_to_srgb8(-1.0), 0);
+        assert_eq!(linear_f32_to_srgb8(0.0), 0);
+        assert_eq!(linear_f32_to_srgb8(1.0), 255);
+        assert_eq!(linear_f32_to_srgb8(2.0), 255);
+        assert_eq!(linear_f32_to_srgb8(f32::INFINITY), 255);
     }
 
     #[test]

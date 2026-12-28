@@ -46,6 +46,7 @@ use wezterm_input_types::{
     IntegratedTitleButton, IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle, Modifiers,
     UIKeyCapRendering, WindowDecorations,
 };
+use wezterm_term::config::ScrollEmulation;
 use wezterm_term::TerminalSize;
 
 #[derive(Debug, Clone, FromDynamic, ToDynamic, ConfigMeta)]
@@ -162,6 +163,12 @@ pub struct Config {
     #[dynamic(default = "default_command_palette_font_size")]
     pub command_palette_font_size: f64,
 
+    #[dynamic(
+        default = "default_one_point_oh_f64",
+        validate = "validate_line_height"
+    )]
+    pub command_palette_line_height: f64,
+
     pub command_palette_rows: Option<usize>,
     #[dynamic(default = "default_command_palette_fg_color")]
     pub command_palette_fg_color: RgbaColor,
@@ -259,6 +266,12 @@ pub struct Config {
     /// <https://marc.info/?l=bugtraq&m=104612710031920&w=2>
     #[dynamic(default)]
     pub enable_title_reporting: bool,
+
+    /// Whether the terminal should respond to DECRQCRA checksum requests.
+    /// Disabled by default as it allows programs to read screen contents.
+    /// <https://vt100.net/docs/vt510-rm/DECRQCRA.html>
+    #[dynamic(default)]
+    pub enable_checksum_rectangular_area: bool,
 
     /// Specifies the width of a new window, expressed in character cells
     #[dynamic(default = "default_initial_cols", validate = "validate_row_or_col")]
@@ -565,8 +578,15 @@ pub struct Config {
     pub macos_window_background_blur: i64,
 
     /// Only works on KDE Wayland
-    #[dynamic(default)]
+    #[dynamic(
+        default,
+        deprecated = "this option has been replaced with `wayland_window_background_blur` and will be removed in a future release"
+    )]
     pub kde_window_background_blur: bool,
+
+    /// Only works on Wayland compositors that support ext-background-effect-v1 protocol
+    #[dynamic(default)]
+    pub wayland_window_background_blur: bool,
 
     /// Only works on Windows
     #[dynamic(default)]
@@ -768,8 +788,20 @@ pub struct Config {
     #[dynamic(default)]
     pub use_resize_increments: bool,
 
-    #[dynamic(default = "default_alternate_buffer_wheel_scroll_speed")]
-    pub alternate_buffer_wheel_scroll_speed: u8,
+    #[dynamic(
+        default = "default_one_point_oh",
+        validate = "validate_mouse_scroll_factor"
+    )]
+    pub mouse_scroll_factor: f32,
+
+    #[dynamic(default)]
+    pub mouse_scroll_alternate_buffer_emulation: ScrollEmulation,
+
+    #[dynamic(
+        default,
+        deprecated = "this option has been replaced with `mouse_scroll_alternate_buffer_emulation`, and will be removed in a future release"
+    )]
+    pub alternate_buffer_wheel_scroll_speed: Option<u8>,
 
     #[dynamic(default = "default_status_update_interval")]
     pub status_update_interval: u64,
@@ -917,6 +949,14 @@ impl Default for Config {
 impl Config {
     pub fn load() -> LoadedConfig {
         Self::load_with_overrides(&wezterm_dynamic::Value::default())
+    }
+
+    /// Lines to scroll per mouse wheel tick.
+    ///
+    /// `default_base` is scaled by the configured `mouse_scroll_factor`.
+    /// The caller supplies `default_base` so that the platform default may come from the OS.
+    pub fn mouse_scroll_lines_per_tick(&self, default_base: f64) -> f64 {
+        default_base * self.mouse_scroll_factor as f64
     }
 
     /// It is relatively expensive to parse all the ssh config files,
@@ -1697,6 +1737,16 @@ fn validate_scrollback_lines(value: &usize) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_mouse_scroll_factor(value: &f32) -> Result<(), String> {
+    if !(value.is_finite() && 0.0 < *value && *value <= 42.0) {
+        return Err(format!(
+            "Illegal value {value} for mouse_scroll_factor; \
+             it must be a finite number between 0.0 (excluded) and 42.0!"
+        ));
+    }
+    Ok(())
+}
+
 fn default_initial_rows() -> u16 {
     24
 }
@@ -1715,7 +1765,7 @@ pub fn default_hyperlink_rules() -> Vec<hyperlink::Rule> {
         // Then handle URLs not wrapped in brackets that
         // 1) have a balanced ending parenthesis or
         hyperlink::Rule::new(hyperlink::CLOSING_PARENTHESIS_HYPERLINK_PATTERN, "$0").unwrap(),
-        // 2) include terminating _, / or - characters, if any
+        // 2) include terminating _, /, = or - characters, if any
         hyperlink::Rule::new(hyperlink::GENERIC_HYPERLINK_PATTERN, "$0").unwrap(),
         // implicit mailto link
         hyperlink::Rule::new(r"\b\w+@[\w-]+(\.[\w-]+)+\b", "mailto:$0").unwrap(),
@@ -1841,10 +1891,6 @@ fn default_stateless_process_list() -> Vec<String> {
 
 fn default_status_update_interval() -> u64 {
     1_000
-}
-
-fn default_alternate_buffer_wheel_scroll_speed() -> u8 {
-    3
 }
 
 fn default_num_alphabet() -> String {
@@ -1977,12 +2023,21 @@ pub enum VerticalWindowContentAlignment {
 }
 
 #[derive(FromDynamic, ToDynamic, Clone, Copy, Debug, PartialEq, Eq)]
+#[dynamic(fallback = "bool")]
 pub enum NewlineCanon {
-    // FIXME: also allow deserialziing from bool
     None,
     LineFeed,
     CarriageReturn,
     CarriageReturnAndLineFeed,
+}
+
+impl From<bool> for NewlineCanon {
+    fn from(value: bool) -> Self {
+        match value {
+            true => NewlineCanon::CarriageReturnAndLineFeed,
+            false => NewlineCanon::None,
+        }
+    }
 }
 
 #[derive(FromDynamic, ToDynamic, Clone, Copy, Debug, Default)]
@@ -2100,7 +2155,8 @@ fn default_line_to_ele_shape_cache_size() -> usize {
     1024
 }
 
-#[derive(Debug, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, FromDynamic, ToDynamic, Clone, Copy, PartialEq, Eq, Default)]
+#[dynamic(fallback = "bool")]
 pub enum BoldBrightening {
     /// Bold doesn't influence palette selection
     No,
@@ -2111,25 +2167,11 @@ pub enum BoldBrightening {
     BrightOnly,
 }
 
-impl FromDynamic for BoldBrightening {
-    fn from_dynamic(
-        value: &wezterm_dynamic::Value,
-        options: wezterm_dynamic::FromDynamicOptions,
-    ) -> Result<Self, wezterm_dynamic::Error> {
-        match String::from_dynamic(value, options) {
-            Ok(s) => match s.as_str() {
-                "No" => Ok(Self::No),
-                "BrightAndBold" => Ok(Self::BrightAndBold),
-                "BrightOnly" => Ok(Self::BrightOnly),
-                s => Err(wezterm_dynamic::Error::Message(format!(
-                    "`{s}` is not valid, use one of `No`, `BrightAndBold` or `BrightOnly`"
-                ))),
-            },
-            Err(err) => match bool::from_dynamic(value, options) {
-                Ok(true) => Ok(Self::BrightAndBold),
-                Ok(false) => Ok(Self::No),
-                Err(_) => Err(err),
-            },
+impl From<bool> for BoldBrightening {
+    fn from(value: bool) -> Self {
+        match value {
+            true => Self::BrightAndBold,
+            false => Self::No,
         }
     }
 }
@@ -2164,7 +2206,7 @@ fn validate_row_or_col(value: &u16) -> Result<(), String> {
 fn validate_line_height(value: &f64) -> Result<(), String> {
     if *value <= 0.0 {
         Err(format!(
-            "Illegal value {value} for line_height; it must be positive and greater than zero!"
+            "Illegal value {value}; it must be positive and greater than zero!"
         ))
     } else {
         Ok(())

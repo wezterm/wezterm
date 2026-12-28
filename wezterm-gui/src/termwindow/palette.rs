@@ -1,5 +1,5 @@
 use crate::commands::{CommandDef, ExpandedCommand};
-use crate::overlay::selector::{matcher_pattern, matcher_score};
+use crate::overlay::selector::{apply_filter_edit, matcher_pattern, matcher_score};
 use crate::termwindow::box_model::*;
 use crate::termwindow::modal::Modal;
 use crate::termwindow::render::corners::{
@@ -183,7 +183,7 @@ impl MatchResult {
                 // Pump up the score for an exact match, otherwise
                 // the order may be undesirable if there are a lot
                 // of candidates with the same score
-                u32::max_value()
+                u32::MAX
             } else {
                 score
             },
@@ -258,7 +258,8 @@ impl CommandPalette {
             .fonts
             .command_palette_font()
             .expect("to resolve command palette font");
-        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics())
+            .scale_line_height(term_window.config.command_palette_line_height);
 
         let top_bar_height = if term_window.show_tab_bar && !term_window.config.tab_bar_at_bottom {
             term_window.tab_bar_pixel_height().unwrap()
@@ -601,22 +602,20 @@ impl Modal for CommandPalette {
             (KeyCode::DownArrow, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CTRL) => {
                 self.move_down();
             }
-            (KeyCode::Char(c), KeyModifiers::NONE) | (KeyCode::Char(c), KeyModifiers::SHIFT) => {
-                // Type to add to the selection
-                let mut selection = self.selection.borrow_mut();
-                selection.push(c);
+            // Handle any other `Char` input as a filter edit action or report as unhandled.
+            // Keep this catch-all last among the `Char` arms.
+            (KeyCode::Char(c), mods) => {
+                let edited = apply_filter_edit(c, mods, self.selection.borrow().as_str());
+                match edited {
+                    Some(new) => *self.selection.borrow_mut() = new,
+                    None => return Ok(false),
+                }
                 self.updated_input();
             }
             (KeyCode::Backspace, KeyModifiers::NONE) => {
                 // Backspace to edit the selection
                 let mut selection = self.selection.borrow_mut();
                 selection.pop();
-                self.updated_input();
-            }
-            (KeyCode::Char('u'), KeyModifiers::CTRL) => {
-                // CTRL-u to clear the selection
-                let mut selection = self.selection.borrow_mut();
-                selection.clear();
                 self.updated_input();
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
@@ -661,7 +660,8 @@ impl Modal for CommandPalette {
             .fonts
             .command_palette_font()
             .expect("to resolve char selection font");
-        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics())
+            .scale_line_height(term_window.config.command_palette_line_height);
 
         let mut max_rows_on_screen = ((term_window.dimensions.pixel_height * 8 / 10)
             / metrics.cell_size.height as usize)

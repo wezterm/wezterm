@@ -2,14 +2,15 @@
 #![allow(clippy::let_unit_value)]
 
 use super::keycodes::*;
-use super::{nsstring, nsstring_to_str};
+use super::{from_yes_no, nsstring, nsstring_to_str, to_yes_no};
 use crate::clipboard::Clipboard as ClipboardContext;
 use crate::connection::ConnectionOps;
 use crate::os::macos::menu::{MenuItem, RepresentedItem};
 use crate::parameters::{Border, Parameters, TitleBar};
+use crate::scroll::ScrollAccumulator;
 use crate::{
-    Clipboard, Connection, DeadKeyStatus, Dimensions, Handled, KeyCode, KeyEvent, Modifiers,
-    MouseButtons, MouseCursor, MouseEvent, MouseEventKind, MousePress, Point, RawKeyEvent, Rect,
+    Clipboard, Connection, CursorIcon, DeadKeyStatus, Dimensions, Handled, KeyCode, KeyEvent,
+    Modifiers, MouseButtons, MouseEvent, MouseEventKind, MousePress, Point, RawKeyEvent, Rect,
     RequestedWindowGeometry, ResizeIncrement, ResolvedGeometry, ScreenPoint, Size, ULength,
     WindowDecorations, WindowEvent, WindowEventSender, WindowOps, WindowState,
 };
@@ -49,14 +50,35 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::time::Instant;
 use wezterm_font::FontConfiguration;
-use wezterm_input_types::{is_ascii_control, IntegratedTitleButtonStyle, KeyboardLedStatus};
+use wezterm_input_types::{
+    is_ascii_control, IntegratedTitleButtonStyle, KeyboardLedStatus, DEFAULT_SCROLL_LINES_PER_TICK,
+};
 
 #[allow(non_upper_case_globals)]
 const NSViewLayerContentsPlacementTopLeft: NSInteger = 11;
 #[allow(non_upper_case_globals)]
 const NSViewLayerContentsRedrawDuringViewResize: NSInteger = 2;
+
+/// Returns the background color to use for the window.
+unsafe fn window_background_color(is_opaque: bool) -> id {
+    let clear_color = cocoa::appkit::NSColor::clearColor(nil);
+    if is_opaque {
+        // On macOS 27, a clear NSWindow background makes the native titlebar
+        // transparent even when the window is opaque.
+        // <https://github.com/wezterm/wezterm/issues/8153>
+        msg_send![class!(NSColor), windowBackgroundColor]
+    } else {
+        // An alpha of zero puts NSWindow into a special mode for irregularly
+        // shaped windows, where shadows are generated from the window contents.
+        // A nearly transparent color avoids that mode while preserving transparency.
+        // See:
+        // <https://notes.yvt.jp/Desktop-Apps/Enabling-Backdrop-Blur/#cgssetwindowbackgroundblurradius>
+        // iTerm2 uses the same workaround:
+        // <https://github.com/gnachman/iTerm2/commit/d5ebd6a00e3522399a47b1a9a739581f69247ccd>
+        msg_send![clear_color, colorWithAlphaComponent: 0.01f64]
+    }
+}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -66,22 +88,6 @@ extern "C" {
         window_id: NSInteger,
         radius: i64,
     ) -> i32;
-}
-
-fn round_away_from_zerof(value: f64) -> f64 {
-    if value > 0. {
-        value.max(1.).round()
-    } else {
-        value.min(-1.).round()
-    }
-}
-
-fn round_away_from_zero(value: f64) -> i16 {
-    if value > 0. {
-        value.max(1.).round() as i16
-    } else {
-        value.min(-1.).round() as i16
-    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -491,9 +497,7 @@ impl Window {
                 gl_context_pair: None,
                 text_cursor_position: Rect::new(Point::new(0, 0), Size::new(0, 0)),
                 tracking_rect_tag: 0,
-                hscroll_remainder: 0.,
-                vscroll_remainder: 0.,
-                last_wheel: Instant::now(),
+                scroll: ScrollAccumulator::default(),
                 key_is_down: None,
                 dead_pending: None,
                 fullscreen: None,
@@ -524,7 +528,8 @@ impl Window {
             let _: () = msg_send![*window, setRestorable: NO];
 
             window.setReleasedWhenClosed_(NO);
-            window.setBackgroundColor_(cocoa::appkit::NSColor::clearColor(nil));
+            let is_opaque = config.window_background_opacity >= 1.0;
+            window.setBackgroundColor_(window_background_color(is_opaque));
 
             // Tell Cocoa that we output in sRGB, so it handles color space
             // conversion for non-sRGB displays.
@@ -762,7 +767,7 @@ impl WindowOps for Window {
         });
     }
 
-    fn set_cursor(&self, cursor: Option<MouseCursor>) {
+    fn set_cursor(&self, cursor: Option<CursorIcon>) {
         Connection::with_window_inner(self.id, move |inner| {
             let _ = inner.set_cursor(cursor);
             Ok(())
@@ -886,9 +891,10 @@ impl WindowOps for Window {
             && !config.macos_fullscreen_extend_behind_notch
         {
             let main_screen = unsafe { NSScreen::mainScreen(nil) };
-            let has_safe_area_insets: BOOL =
-                unsafe { msg_send![main_screen, respondsToSelector: sel!(safeAreaInsets)] };
-            if has_safe_area_insets == YES {
+            let has_safe_area_insets = from_yes_no(unsafe {
+                msg_send![main_screen, respondsToSelector: sel!(safeAreaInsets)]
+            });
+            if has_safe_area_insets {
                 #[derive(Debug)]
                 struct NSEdgeInsets {
                     top: CGFloat,
@@ -962,6 +968,54 @@ fn screen_point_to_cartesian(point: ScreenPoint) -> NSPoint {
             frame.size.height - (point.y as f64 / scale),
         )
     }
+}
+
+// Official selectors: https://developer.apple.com/documentation/appkit/nscursor#overview
+// All selectors: https://github.com/mstg/OSX-Runtime-Headers/blob/9e1686ba1c48e0ca17f6baf7cfb209d4f7cfa4f2/AppKit/NSCursor.h
+fn mouse_icon_selector(cursor: CursorIcon) -> Sel {
+    match cursor {
+        CursorIcon::Alias => sel!(dragLinkCursor),
+        CursorIcon::Cell | CursorIcon::Crosshair => sel!(crosshairCursor),
+        CursorIcon::Copy => sel!(dragCopyCursor),
+        CursorIcon::EResize => sel!(resizeRightCursor),
+        CursorIcon::EwResize | CursorIcon::ColResize => sel!(resizeLeftRightCursor),
+        CursorIcon::Grab | CursorIcon::Move | CursorIcon::AllScroll | CursorIcon::AllResize => {
+            sel!(openHandCursor)
+        }
+        CursorIcon::Grabbing => sel!(closedHandCursor),
+        CursorIcon::Help | CursorIcon::ContextMenu => sel!(contextualMenuCursor),
+        CursorIcon::NResize => sel!(resizeUpCursor),
+        CursorIcon::NeResize | CursorIcon::NeswResize | CursorIcon::SwResize => {
+            sel!(_windowResizeNorthEastSouthWestCursor)
+        }
+        CursorIcon::NoDrop | CursorIcon::NotAllowed => sel!(operationNotAllowedCursor),
+        CursorIcon::NsResize | CursorIcon::RowResize => sel!(resizeUpDownCursor),
+        CursorIcon::NwResize | CursorIcon::NwseResize | CursorIcon::SeResize => {
+            sel!(_windowResizeNorthWestSouthEastCursor)
+        }
+        CursorIcon::Pointer => sel!(pointingHandCursor),
+        CursorIcon::Progress | CursorIcon::Wait => sel!(busyButClickableCursor),
+        CursorIcon::SResize => sel!(resizeDownCursor),
+        CursorIcon::Text => sel!(IBeamCursor),
+        CursorIcon::VerticalText => sel!(IBeamCursorForVerticalLayout),
+        CursorIcon::WResize => sel!(resizeLeftCursor),
+        CursorIcon::ZoomIn => sel!(zoomInCursor),
+        CursorIcon::ZoomOut => sel!(zoomOutCursor),
+        _ => sel!(arrowCursor),
+    }
+}
+
+#[test]
+fn cursor_icons_use_macos_cursors() {
+    assert_eq!(
+        mouse_icon_selector(CursorIcon::Pointer),
+        sel!(pointingHandCursor)
+    );
+    assert_eq!(
+        mouse_icon_selector(CursorIcon::NsResize),
+        sel!(resizeUpDownCursor)
+    );
+    assert_eq!(mouse_icon_selector(CursorIcon::Text), sel!(IBeamCursor));
 }
 
 impl WindowInner {
@@ -1049,6 +1103,7 @@ impl WindowInner {
                     current_app.setPresentationOptions_(
                         NSApplicationPresentationOptions::NSApplicationPresentationDefault,
                     );
+                    self.update_titlebar_background();
                 },
                 None => unsafe {
                     // Go full screen
@@ -1078,35 +1133,34 @@ impl WindowInner {
     }
 
     fn update_window_shadow(&mut self) {
-        let is_opaque = if self.config.window_background_opacity >= 1.0 {
-            YES
-        } else {
-            NO
-        };
+        let is_opaque = self.config.window_background_opacity >= 1.0;
         unsafe {
-            self.window.setOpaque_(is_opaque);
+            self.window.setOpaque_(to_yes_no(is_opaque));
             // when transparent, also turn off the window shadow,
             // because having the shadow enabled seems to correlate
             // with ghostly remnants see:
             // https://github.com/wezterm/wezterm/issues/310.
             // But allow overriding the shadows independent of opacity as well:
             // <https://github.com/wezterm/wezterm/issues/2669>
-            let shadow = if self
+            let needs_shadow = if self
                 .config
                 .window_decorations
                 .contains(WindowDecorations::MACOS_FORCE_ENABLE_SHADOW)
             {
-                YES
+                true
             } else if self
                 .config
                 .window_decorations
                 .contains(WindowDecorations::MACOS_FORCE_DISABLE_SHADOW)
             {
-                NO
+                false
             } else {
                 is_opaque
             };
-            self.window.setHasShadow_(shadow);
+            self.window.setHasShadow_(to_yes_no(needs_shadow));
+
+            self.window
+                .setBackgroundColor_(window_background_color(is_opaque));
         }
     }
 
@@ -1207,20 +1261,22 @@ impl WindowInner {
         }
     }
 
-    fn set_cursor(&mut self, cursor: Option<MouseCursor>) {
+    fn set_cursor(&mut self, cursor: Option<CursorIcon>) {
         unsafe {
             let ns_cursor_cls = class!(NSCursor);
             if let Some(cursor) = cursor {
                 // Unconditionally apply the requested cursor, as there are
                 // cases where macOS can decide to change the cursor to something
                 // that we don't know about.
-                let instance: id = match cursor {
-                    MouseCursor::Arrow => msg_send![ns_cursor_cls, arrowCursor],
-                    MouseCursor::Text => msg_send![ns_cursor_cls, IBeamCursor],
-                    MouseCursor::Hand => msg_send![ns_cursor_cls, pointingHandCursor],
-                    MouseCursor::SizeUpDown => msg_send![ns_cursor_cls, resizeUpDownCursor],
-                    MouseCursor::SizeLeftRight => msg_send![ns_cursor_cls, resizeLeftRightCursor],
+                let selector = mouse_icon_selector(cursor);
+                let cursor_is_supported =
+                    from_yes_no(msg_send![ns_cursor_cls, respondsToSelector: selector]);
+                let selector = if cursor_is_supported {
+                    selector
+                } else {
+                    sel!(arrowCursor)
                 };
+                let instance: id = msg_send![ns_cursor_cls, performSelector: selector];
                 let () = msg_send![ns_cursor_cls, setHiddenUntilMouseMoves: NO];
                 let () = msg_send![instance, set];
             } else {
@@ -1375,13 +1431,8 @@ fn apply_decorations_to_window(
     unsafe {
         window.setStyleMask_(mask);
 
-        let hidden = if decorations.contains(WindowDecorations::TITLE)
-            || decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
-        {
-            NO
-        } else {
-            YES
-        };
+        let has_decorations = decorations.contains(WindowDecorations::TITLE)
+            || decorations.contains(WindowDecorations::INTEGRATED_BUTTONS);
 
         for titlebar_button in &[
             appkit::NSWindowButton::NSWindowMiniaturizeButton,
@@ -1389,7 +1440,7 @@ fn apply_decorations_to_window(
             appkit::NSWindowButton::NSWindowZoomButton,
         ] {
             let button = window.standardWindowButton_(*titlebar_button);
-            let _: () = msg_send![button, setHidden: hidden];
+            let _: () = msg_send![button, setHidden: to_yes_no(!has_decorations)];
         }
 
         window.setTitleVisibility_(if decorations.contains(WindowDecorations::TITLE) {
@@ -1403,8 +1454,16 @@ fn apply_decorations_to_window(
         {
             window.setTitlebarAppearsTransparent_(YES);
         } else {
-            window.setTitlebarAppearsTransparent_(hidden);
+            window.setTitlebarAppearsTransparent_(to_yes_no(!has_decorations));
         }
+
+        if let Some(titlebar_view_container) = get_titlebar_view_container(window) {
+            // hiding the subview prevents it from participating in normal visible/hit-tested view behavior
+            let _: () =
+                msg_send![*titlebar_view_container.load(), setHidden: to_yes_no(!has_decorations)];
+        }
+
+        let _: () = msg_send![**window, setMovable: to_yes_no(has_decorations)];
     }
 }
 
@@ -1544,9 +1603,7 @@ struct Inner {
     gl_context_pair: Option<GlContextPair>,
     text_cursor_position: Rect,
     tracking_rect_tag: NSInteger,
-    hscroll_remainder: f64,
-    vscroll_remainder: f64,
-    last_wheel: Instant,
+    scroll: ScrollAccumulator,
     /// We use this to avoid double-emitting events when
     /// procesing key-up events.
     key_is_down: Option<bool>,
@@ -1979,7 +2036,15 @@ impl WindowView {
     }
 
     extern "C" fn selected_range(_this: &mut Object, _sel: Sel) -> NSRange {
-        NSRange::new(NSNotFound as _, 0)
+        // Return an empty range at position 0 rather than {NSNotFound, 0}.
+        // NSTextInputClient expects character indices into a text storage
+        // buffer, but as a terminal emulator we don't maintain one—input
+        // is handled through insert_text/set_marked_text callbacks instead.
+        // Returning NSNotFound causes macOS dictation to silently bail out
+        // because it has no valid insertion point. An empty selection at 0
+        // satisfies the protocol and enables dictation. This is the same
+        // workaround used by kitty and Emacs. See #4592
+        NSRange::new(0, 0)
     }
 
     // Called by the IME when inserting composed text and/or emoji
@@ -2039,22 +2104,16 @@ impl WindowView {
             let mut inner = myself.inner.borrow_mut();
             inner.ime_text = s.to_string();
 
-            /*
-            let key_is_down = inner.key_is_down.take().unwrap_or(true);
+            // Show composition preview for dictation; see #4592
+            let status = if s.is_empty() {
+                DeadKeyStatus::None
+            } else {
+                DeadKeyStatus::Composing(s.to_string())
+            };
+            inner
+                .events
+                .dispatch(WindowEvent::AdviseDeadKeyStatus(status));
 
-            let key = KeyCode::composed(s);
-
-            let event = KeyEvent {
-                key,
-                modifiers: Modifiers::NONE,
-                repeat_count: 1,
-                key_is_down,
-            }
-            .normalize_shift();
-
-            inner.ime_last_event.replace(event.clone());
-            inner.events.dispatch(WindowEvent::KeyEvent(event));
-            */
             inner.ime_last_event.take();
             inner.ime_state = ImeDisposition::Acted;
         }
@@ -2070,6 +2129,9 @@ impl WindowView {
             inner.ime_text.clear();
             inner.ime_last_event.take();
             inner.ime_state = ImeDisposition::Acted;
+            inner
+                .events
+                .dispatch(WindowEvent::AdviseDeadKeyStatus(DeadKeyStatus::None));
         }
     }
 
@@ -2370,72 +2432,60 @@ impl WindowView {
     }
 
     extern "C" fn scroll_wheel(this: &mut Object, _sel: Sel, nsevent: id) {
-        let precise = unsafe { nsevent.hasPreciseScrollingDeltas() } == YES;
-        let scale = if precise {
-            // Devices with precise deltas report number of pixels scrolled.
-            // At this layer we don't know how many pixels comprise a cell
-            // in the terminal widget, and our abstraction doesn't allow being
-            // told what that amount should be, so we come up with a hard
-            // coded factor based on the likely default font size and dpi
-            // to make the scroll speed feel a bit better.
-            15.0
-        } else {
-            // Whereas imprecise deltas report the number of lines scrolled,
-            // so we want to report those lines here wholesale.
-            1.0
-        };
-        let mut vert_delta = unsafe { nsevent.scrollingDeltaY() } / scale;
-        let mut horz_delta = unsafe { nsevent.scrollingDeltaX() } / scale;
-
-        if let Some(myself) = Self::get_this(this) {
+        let (vert_whole, horz_whole) = if let Some(myself) = Self::get_this(this) {
+            let has_precise_deltas = from_yes_no(unsafe { nsevent.hasPreciseScrollingDeltas() });
+            let raw_vert_delta = unsafe { nsevent.scrollingDeltaY() };
+            let raw_horz_delta = unsafe { nsevent.scrollingDeltaX() };
             let mut inner = myself.inner.borrow_mut();
 
-            let elapsed = inner.last_wheel.elapsed();
+            let scale = if has_precise_deltas {
+                // Devices with precise deltas report number of pixels scrolled.
+                // At this layer we don't know how many pixels comprise a cell
+                // in the terminal widget, and our abstraction doesn't allow being
+                // told what that amount should be, so we come up with a hard
+                // coded factor based on the likely default font size and dpi
+                // to make the scroll speed feel a bit better.
+                // `mouse_scroll_factor` scales it further.
+                15.0 / inner.config.mouse_scroll_factor as f64
+            } else {
+                // Imprecise deltas report whole lines, one per tick; divide by
+                // the configured lines per tick so a tick expands to that many.
+                let lines_per_tick = inner
+                    .config
+                    .mouse_scroll_lines_per_tick(DEFAULT_SCROLL_LINES_PER_TICK as f64);
+                1.0 / lines_per_tick
+            };
+            // Divide by `scale` so the value is in terminal lines.
+            let vert_delta = raw_vert_delta / scale;
+            let horz_delta = raw_horz_delta / scale;
 
-            // If it's been a while since the last wheel movement,
-            // we want to clear out any accumulated fractional amount
-            // and round this event up to 1 line so that we get an
-            // immediate scroll on the first move.
-            let stale = std::time::Duration::from_millis(250);
-            if elapsed >= stale {
-                if vert_delta != 0.0 && vert_delta.abs() < 1.0 {
-                    vert_delta = round_away_from_zerof(vert_delta);
-                }
-                if horz_delta != 0.0 && horz_delta.abs() < 1.0 {
-                    horz_delta = round_away_from_zerof(horz_delta);
-                }
-                inner.vscroll_remainder = 0.;
-                inner.hscroll_remainder = 0.;
-            }
+            inner.scroll.add_frac(vert_delta, horz_delta);
+            let (vert_whole, horz_whole) = inner.scroll.take();
 
-            inner.last_wheel = Instant::now();
+            log::trace!(
+                "scroll_wheel: precise={} scale={} vert={} horz={} accum=({})",
+                has_precise_deltas,
+                scale,
+                vert_delta,
+                horz_delta,
+                inner.scroll
+            );
 
-            // Reset remainder when changing scroll direction
-            if vert_delta.signum() != inner.vscroll_remainder.signum() {
-                inner.vscroll_remainder = 0.;
-            }
-            if horz_delta.signum() != inner.hscroll_remainder.signum() {
-                inner.hscroll_remainder = 0.;
-            }
+            (vert_whole, horz_whole)
+        } else {
+            // No window state to accumulate into, so there is nothing to scroll.
+            (0, 0)
+        };
 
-            vert_delta += inner.vscroll_remainder;
-            horz_delta += inner.hscroll_remainder;
-
-            inner.vscroll_remainder = vert_delta.fract();
-            inner.hscroll_remainder = horz_delta.fract();
-
-            vert_delta = vert_delta.trunc();
-            horz_delta = horz_delta.trunc();
-        }
-
-        if vert_delta.abs() < 1.0 && horz_delta.abs() < 1.0 {
+        if vert_whole == 0 && horz_whole == 0 {
+            // Not a full line/col scrolled yet, nothing else to do here
             return;
         }
 
-        let kind = if vert_delta.abs() > horz_delta.abs() {
-            MouseEventKind::VertWheel(round_away_from_zero(vert_delta))
+        let kind = if vert_whole.unsigned_abs() > horz_whole.unsigned_abs() {
+            MouseEventKind::VertScrollLines(vert_whole)
         } else {
-            MouseEventKind::HorzWheel(round_away_from_zero(horz_delta))
+            MouseEventKind::HorzScrollCols(horz_whole)
         };
         Self::mouse_common(this, nsevent, kind);
     }
@@ -2470,7 +2520,7 @@ impl WindowView {
     }
 
     fn key_common(this: &mut Object, nsevent: id, key_is_down: bool) {
-        let is_a_repeat = unsafe { nsevent.isARepeat() == YES };
+        let is_a_repeat = from_yes_no(unsafe { nsevent.isARepeat() });
         let chars = unsafe { nsstring_to_str(nsevent.characters()) };
         let unmod = unsafe { nsstring_to_str(nsevent.charactersIgnoringModifiers()) };
         let modifier_flags = unsafe { nsevent.modifierFlags() };
@@ -2645,7 +2695,6 @@ impl WindowView {
                 let mut inner = myself.inner.borrow_mut();
                 inner.key_is_down.replace(key_is_down);
                 inner.ime_state = ImeDisposition::None;
-                inner.ime_text.clear();
             }
 
             unsafe {

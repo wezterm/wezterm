@@ -1,7 +1,6 @@
 [package]
 name = "mux"
 version = "0.1.0"
-authors = ["Wez Furlong <wez@wezfurlong.org>"]
 edition = "2018"
 publish = false
 
@@ -51,13 +50,7 @@ wezterm-term = { workspace=true, features=["use_serde"] }
 
 [target."cfg(windows)".dependencies]
 ntapi.workspace = true
-winapi = { workspace=true, features = [
-    "handleapi",
-    "memoryapi",
-    "psapi",
-    "processthreadsapi",
-    "tlhelp32",
-]}
+windows-sys = { workspace = true, features = ["Win32_Networking_WinSock"] }
 
 [dev-dependencies]
 k9.workspace = true

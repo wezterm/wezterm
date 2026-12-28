@@ -161,8 +161,8 @@ impl<'t> Match<'t> {
     }
 }
 pub const CLOSING_PARENTHESIS_HYPERLINK_PATTERN: &str =
-    r"\b\w+://[^\s()]*\(\S*\)(?=\s|$|[^_/a-zA-Z0-9-])";
-pub const GENERIC_HYPERLINK_PATTERN: &str = r"\b\w+://\S+[_/a-zA-Z0-9-]";
+    r"\b\w+://[^\s()]*\(\S*\)(?=\s|$|[^_/a-zA-Z0-9=-])";
+pub const GENERIC_HYPERLINK_PATTERN: &str = r"\b\w+://\S+[_/a-zA-Z0-9=-]";
 
 impl Rule {
     /// Construct a new rule.  It may fail if the regex is invalid.
@@ -294,6 +294,19 @@ mod test {
             "http://example.com/(complete_parentheses)-((-)-()-_-",
             "http://example.com/(complete_parentheses)-((-)-()-_-",
             "Non-terminating parentheses should not impact matching the entire URL - Terminated with a valid character",
+        );
+
+        // Base64 padding, or a query parameter without a value
+        assert_helper(
+            "http://127.0.0.1:9100?uri=http://127.0.0.1:43247/sZaUNl9O2uY=",
+            "http://127.0.0.1:9100?uri=http://127.0.0.1:43247/sZaUNl9O2uY=",
+            "Terminating = should be captured.",
+        );
+
+        assert_helper(
+            "(http://example.com/?token=Zm9vYg==), and more",
+            "http://example.com/?token=Zm9vYg==",
+            "Repeated terminating = should be captured, but not the punctuation after it.",
         );
     }
 }
