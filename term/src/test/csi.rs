@@ -425,16 +425,7 @@ fn test_decstbm_scrolling_region_reset() {
             file!(),
             line!(),
             &[
-                "row1",
-                "row2",
-                "row3",
-                "row4",
-                "row5",
-                "row6",
-                "Xow7",
-                "row8",
-                "row9",
-                "row10",
+                "row1", "row2", "row3", "row4", "row5", "row6", "Xow7", "row8", "row9", "row10",
             ],
         );
     }
