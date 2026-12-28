@@ -792,6 +792,15 @@ pub async fn emit_event<'lua>(
     }
 }
 
+pub async fn emit_event_callback<'lua>(
+    lua: &'lua Lua,
+    callback: mlua::Function<'lua>,
+) -> mlua::Result<()> {
+    // Allows `call_after` to schedule right away when used in the callback
+    lua.set_named_registry_value(IS_EVENT, true)?;
+    callback.call_async(()).await
+}
+
 pub fn emit_sync_callback<'lua, A>(
     lua: &'lua Lua,
     (name, args): (String, A),
