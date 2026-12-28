@@ -1,7 +1,9 @@
 use chrono::prelude::*;
-use config::lua::mlua::{self, Lua, MetaMethod, UserData, UserDataMethods, UserDataRef};
+use config::lua::mlua::{
+    self, AnyUserData, Lua, MetaMethod, RegistryKey, UserData, UserDataMethods,
+};
 use config::lua::{
-    emit_event, get_or_create_module, get_or_create_sub_module, is_event_emission, wrap_callback,
+    emit_event_callback, get_or_create_module, get_or_create_sub_module, is_event_emission,
 };
 use config::ConfigSubscription;
 use std::rc::Rc;
@@ -17,12 +19,11 @@ lazy_static::lazy_static! {
 /// by the user via `wezterm.time.call_after`.
 fn schedule_all(lua: Option<Rc<mlua::Lua>>) -> mlua::Result<()> {
     if let Some(lua) = lua {
-        let scheduled_events: Vec<UserDataRef<ScheduledEvent>> =
-            lua.named_registry_value(SCHEDULED_EVENTS)?;
+        let scheduled_events: Vec<AnyUserData> = lua.named_registry_value(SCHEDULED_EVENTS)?;
         lua.set_named_registry_value(SCHEDULED_EVENTS, Vec::<ScheduledEvent>::new())?;
         let generation = config::configuration().generation();
         for event in scheduled_events {
-            event.clone().schedule(generation);
+            event.take::<ScheduledEvent>()?.schedule(generation);
         }
     }
     Ok(())
@@ -56,11 +57,10 @@ pub fn config_was_reloaded() -> bool {
 }
 
 /// Keeps track of `call_after` state
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ScheduledEvent {
-    /// The name of the registry entry that will resolve to
-    /// their callback function
-    user_event_id: String,
+    /// The registry entry that holds their callback function
+    callback: RegistryKey,
     /// The delay after which to run their callback
     interval_seconds: f64,
 }
@@ -96,11 +96,17 @@ impl ScheduledEvent {
     async fn run(self, lua: &Lua, generation: usize) -> mlua::Result<()> {
         let duration = std::time::Duration::from_secs_f64(self.interval_seconds);
         smol::Timer::after(duration).await;
+        // If the config was reloaded before this task started, `lua`
+        // is not the state that holds the callback.
+        if !lua.owns_registry_value(&self.callback) {
+            return Ok(());
+        }
+        let callback: mlua::Function = lua.registry_value(&self.callback)?;
+        lua.remove_registry_value(self.callback)?;
         // Skip doing anything of consequence if the generation has
         // changed.
         if config::configuration().generation() == generation {
-            let args = lua.pack_multi(())?;
-            emit_event(&lua, (self.user_event_id, args)).await?;
+            emit_event_callback(lua, callback).await?;
         }
         Ok(())
     }
@@ -150,10 +156,10 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     time_mod.set(
         "call_after",
         lua.create_function(|lua, (interval_seconds, func): (f64, mlua::Function)| {
-            let user_event_id = wrap_callback(lua, func)?;
+            let callback = lua.create_registry_value(func)?;
 
             let event = ScheduledEvent {
-                user_event_id,
+                callback,
                 interval_seconds,
             };
 
@@ -161,12 +167,8 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
                 let generation = config::configuration().generation();
                 event.schedule(generation);
             } else {
-                let scheduled_events: Vec<UserDataRef<ScheduledEvent>> =
-                    lua.named_registry_value(SCHEDULED_EVENTS)?;
-                let mut scheduled_events: Vec<ScheduledEvent> =
-                    scheduled_events.into_iter().map(|e| e.clone()).collect();
-                scheduled_events.push(event);
-                lua.set_named_registry_value(SCHEDULED_EVENTS, scheduled_events)?;
+                let scheduled_events: mlua::Table = lua.named_registry_value(SCHEDULED_EVENTS)?;
+                scheduled_events.push(event)?;
             }
             Ok(())
         })?,
@@ -273,4 +275,73 @@ struct SunTimes {
     set: Option<Time>,
     up: bool,
     progression: f64,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use config::lua::make_lua_context;
+    use std::path::Path;
+
+    /// A callback that calls call_after again must keep running, and
+    /// must not leave anything behind in the lua registry.
+    #[test]
+    fn call_after_again_does_not_leak() -> anyhow::Result<()> {
+        config::designate_this_as_the_main_thread();
+        config::lua::add_context_setup_func(register);
+        let executor = promise::spawn::SimpleExecutor::new();
+        config::common_init(None, &[], true)?;
+        let lua = config::run_immediate_with_lua_config(|lua| Ok(lua.unwrap()))?;
+        lua.load(
+            r#"
+            local wezterm = require 'wezterm'
+            local before
+            local rounds = 0
+            local function tick()
+              rounds = rounds + 1
+              if rounds == 100 then
+                collectgarbage()
+                before = collectgarbage 'count'
+              elseif rounds == 600 then
+                collectgarbage()
+                growth_kb = collectgarbage 'count' - before
+                return
+              end
+              wezterm.time.call_after(0, tick)
+            end
+            wezterm.time.call_after(0, tick)
+            "#,
+        )
+        .exec()?;
+
+        // Wakes up the executor if the callback stops being called
+        let timeout = promise::spawn::spawn(smol::Timer::after(std::time::Duration::from_secs(10)));
+        while !lua.globals().contains_key("growth_kb")? {
+            assert!(!timeout.is_finished(), "call_after stopped running");
+            executor.tick()?;
+        }
+        // Leaking the callbacks takes more than 80 KB
+        let growth_kb: f64 = lua.globals().get("growth_kb")?;
+        assert!(growth_kb < 16., "lua heap grew by {growth_kb} KB");
+        Ok(())
+    }
+
+    /// If the config is reloaded before the timer starts, then it is run
+    /// with the new lua state and must not call a callback from there.
+    #[test]
+    fn call_after_ignores_other_lua_state() -> anyhow::Result<()> {
+        let old = make_lua_context(Path::new("old"))?;
+        register(&old)?;
+        old.load("require 'wezterm'.time.call_after(0, function() end)")
+            .exec()?;
+        let new = make_lua_context(Path::new("new"))?;
+        new.load("require 'wezterm'.action_callback(function() called = true end)")
+            .exec()?;
+
+        let events: Vec<mlua::AnyUserData> = old.named_registry_value(SCHEDULED_EVENTS)?;
+        let event = events[0].take::<ScheduledEvent>()?;
+        smol::block_on(event.run(&new, config::configuration().generation()))?;
+        assert!(!new.globals().contains_key("called")?);
+        Ok(())
+    }
 }
