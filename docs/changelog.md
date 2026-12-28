@@ -328,6 +328,9 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* Wayland: wezterm now tells the compositor that its input is a terminal.
+  Previously, input methods on GNOME could treat it as a password field after
+  unlocking the screen.
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg

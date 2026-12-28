@@ -2,6 +2,9 @@ use std::borrow::BorrowMut;
 
 use wayland_client::protocol::wl_keyboard::{Event as WlKeyboardEvent, KeymapFormat, WlKeyboard};
 use wayland_client::{Dispatch, Proxy};
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
 use xkbcommon::xkb;
 use xkbcommon::xkb::CONTEXT_NO_FLAGS;
 
@@ -33,6 +36,7 @@ impl Dispatch<WlKeyboard, KeyboardData> for WaylandState {
                     if let Some(text_input) = &state.text_input {
                         if let Some(input) = text_input.get_text_input_for_keyboard(keyboard) {
                             input.enable();
+                            input.set_content_type(ContentHint::None, ContentPurpose::Terminal);
                             input.commit();
                         }
                         text_input.advise_surface(surface, keyboard);
