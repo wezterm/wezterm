@@ -1310,6 +1310,51 @@ fn test_region_scrollback_limit() {
     assert_eq!(term.screen().visible_row_to_stable_row(4), 7);
 }
 
+/// Rows that are recycled when scrolling must have the current bidi mode
+/// applied, just like rows that are newly added to the screen.
+#[test]
+fn test_scroll_up_applies_bidi_mode() {
+    use wezterm_bidi::ParagraphDirectionHint;
+
+    fn assert_bidi(term: &TestTerm, what: &str) {
+        for (row, line) in term.screen().visible_lines().iter().enumerate() {
+            assert_eq!(
+                line.bidi_info(),
+                (true, ParagraphDirectionHint::RightToLeft),
+                "{}, row {}",
+                what,
+                row
+            );
+        }
+    }
+
+    let mut term = TestTerm::new(3, 10, 2);
+    // Enable bidi (BDSM) with a right-to-left base direction (SCP), and
+    // erase the display so that the existing rows pick that up
+    term.print("\x1b[8h\x1b[2 k\x1b[2J");
+    assert_bidi(&term, "erased");
+
+    // Scroll far enough that the scrollback is full, at which point
+    // the oldest row is recycled for each new row
+    term.print("\r\n".repeat(10));
+    assert_bidi(&term, "scrollback is full");
+
+    // When a background color is set, the recycled row is
+    // filled with colored blanks
+    term.print("\x1b[41m\r\n\x1b[m");
+    assert_bidi(&term, "colored blanks");
+
+    // Rows removed from below the top of the screen don't go to scrollback
+    term.cup(0, 1);
+    term.delete_lines(1);
+    assert_bidi(&term, "delete line");
+
+    // The alternate screen has no scrollback, so it always recycles
+    term.print("\x1b[?1049h");
+    term.print("\r\n".repeat(3));
+    assert_bidi(&term, "alternate screen");
+}
+
 #[test]
 fn test_hyperlinks() {
     let mut term = TestTerm::new(3, 5, 0);

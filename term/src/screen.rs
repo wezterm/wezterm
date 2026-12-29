@@ -706,7 +706,7 @@ impl Screen {
         let (to_remove, to_add) = {
             for _ in 0..to_move {
                 let mut line = self.lines.remove(remove_idx).unwrap();
-                let line = if default_blank == blank_attr {
+                let mut line = if default_blank == blank_attr {
                     Line::new(seqno)
                 } else {
                     // Make the line like a new one of the appropriate width
@@ -714,6 +714,7 @@ impl Screen {
                     line.update_last_change_seqno(seqno);
                     line
                 };
+                bidi_mode.apply_to_line(&mut line, seqno);
                 if insert_at_end {
                     self.lines.push_back(line);
                 } else {
