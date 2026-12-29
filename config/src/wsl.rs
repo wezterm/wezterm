@@ -66,25 +66,34 @@ impl WslDistro {
             stderr
         );
 
-        /// Ungh: https://github.com/microsoft/WSL/issues/4456
-        fn utf16_to_utf8(bytes: &[u8]) -> anyhow::Result<String> {
-            if bytes.len() % 2 != 0 {
-                anyhow::bail!("input data has odd length, cannot be utf16");
-            }
-
-            // This is "safe" because we checked that the length seems reasonable,
-            // and our new slice is within those same bounds.
-            let wide: &[u16] = unsafe {
-                std::slice::from_raw_parts(bytes.as_ptr() as *const u16, bytes.len() / 2)
-            };
-
-            String::from_utf16(wide).map_err(|_| anyhow!("wsl -l -v output is not valid utf16"))
-        }
-
-        let wsl_list = utf16_to_utf8(&output.stdout)?.replace("\r\n", "\n");
+        let wsl_list = decode_wsl_output(&output.stdout)?.replace("\r\n", "\n");
 
         Ok(parse_wsl_distro_list(&wsl_list))
     }
+}
+
+/// `wsl.exe` emits UTF-16, but it can emit UTF-8 when `WSL_UTF8=1` is set in
+/// the environment. Some versions are reported to ignore the variable, so look
+/// at the bytes instead.
+/// Ungh: https://github.com/microsoft/WSL/issues/4456
+fn decode_wsl_output(bytes: &[u8]) -> anyhow::Result<String> {
+    // The spaces and newlines of the table each have a zero byte in UTF-16,
+    // while UTF-8 text has none.
+    if !bytes.contains(&0) {
+        return String::from_utf8(bytes.to_vec())
+            .map_err(|_| anyhow!("wsl -l -v output is not valid utf8"));
+    }
+
+    if bytes.len() % 2 != 0 {
+        anyhow::bail!("input data has odd length, cannot be utf16");
+    }
+
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+
+    String::from_utf16(&wide).map_err(|_| anyhow!("wsl -l -v output is not valid utf16"))
 }
 
 /// This function parses the `wsl -l -v` output.
@@ -164,6 +173,28 @@ fn parse_wsl_distro_list(output: &str) -> Vec<WslDistro> {
     }
 
     result
+}
+
+#[cfg(test)]
+#[test]
+fn test_decode_wsl_output() {
+    // one with an even and one with an odd number of characters
+    for text in [
+        concat!(
+            "  NAME      STATE           VERSION\r\n",
+            "* Ubuntu    Running         2\r\n",
+        ),
+        concat!(
+            "  NAME      STATE           VERSION\r\n",
+            "* Ubuntu    Running         2\r\n",
+            "  Debian    Stopped         2\r\n",
+        ),
+    ] {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_wsl_output(&utf16).unwrap(), text);
+        // WSL_UTF8=1 in the environment
+        assert_eq!(decode_wsl_output(text.as_bytes()).unwrap(), text);
+    }
 }
 
 #[cfg(test)]
