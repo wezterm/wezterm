@@ -844,9 +844,9 @@ impl Display for Mode {
             Mode::SetMode(mode) => emit_mode!("h", mode),
             Mode::ResetMode(mode) => emit_mode!("l", mode),
             Mode::QueryMode(TerminalMode::Code(mode)) => {
-                write!(f, "?{}$p", mode.to_u16().ok_or_else(|| FmtError)?)
+                write!(f, "{}$p", mode.to_u16().ok_or_else(|| FmtError)?)
             }
-            Mode::QueryMode(TerminalMode::Unspecified(mode)) => write!(f, "?{}$p", mode),
+            Mode::QueryMode(TerminalMode::Unspecified(mode)) => write!(f, "{}$p", mode),
             Mode::XtermKeyMode { resource, value } => {
                 write!(
                     f,
@@ -3300,6 +3300,57 @@ mod test {
                 TerminalModeCode::AutomaticNewline
             )))]
         );
+    }
+
+    #[test]
+    fn decrqm() {
+        // ANSI DECRQM (CSI Ps $ p) must not include the DEC private '?' prefix.
+        let res: Vec<_> =
+            CSI::parse(&[CsiParam::Integer(20), CsiParam::P(b'$')], false, 'p').collect();
+        assert_eq!(
+            res,
+            vec![CSI::Mode(Mode::QueryMode(TerminalMode::Code(
+                TerminalModeCode::AutomaticNewline
+            )))]
+        );
+        assert_eq!(encode(&res), "\x1b[20$p");
+
+        let res: Vec<_> =
+            CSI::parse(&[CsiParam::Integer(999), CsiParam::P(b'$')], false, 'p').collect();
+        assert_eq!(
+            res,
+            vec![CSI::Mode(Mode::QueryMode(TerminalMode::Unspecified(999)))]
+        );
+        assert_eq!(encode(&res), "\x1b[999$p");
+
+        // DEC private DECRQM (CSI ? Ps $ p) must preserve the '?' prefix.
+        let res: Vec<_> = CSI::parse(
+            &[CsiParam::P(b'?'), CsiParam::Integer(25), CsiParam::P(b'$')],
+            false,
+            'p',
+        )
+        .collect();
+        assert_eq!(
+            res,
+            vec![CSI::Mode(Mode::QueryDecPrivateMode(DecPrivateMode::Code(
+                DecPrivateModeCode::ShowCursor
+            )))]
+        );
+        assert_eq!(encode(&res), "\x1b[?25$p");
+
+        let res: Vec<_> = CSI::parse(
+            &[CsiParam::P(b'?'), CsiParam::Integer(999), CsiParam::P(b'$')],
+            false,
+            'p',
+        )
+        .collect();
+        assert_eq!(
+            res,
+            vec![CSI::Mode(Mode::QueryDecPrivateMode(
+                DecPrivateMode::Unspecified(999)
+            ))]
+        );
+        assert_eq!(encode(&res), "\x1b[?999$p");
     }
 
     #[test]
