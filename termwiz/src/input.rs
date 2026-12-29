@@ -1320,7 +1320,7 @@ impl InputParser {
                     if let Some(idx) = self.buf.find_subsequence(offset, end_paste) {
                         let pasted =
                             String::from_utf8_lossy(&self.buf.as_slice()[0..idx]).to_string();
-                        self.buf.advance(pasted.len() + end_paste.len());
+                        self.buf.advance(idx + end_paste.len());
                         callback(InputEvent::Paste(pasted));
                         self.state = InputState::Normal;
                     } else {
@@ -1896,6 +1896,39 @@ mod test {
         p.parse(input2, |e| inputs.push(e), false);
 
         assert_eq!(vec![InputEvent::Paste("12345678".to_owned())], inputs)
+    }
+
+    #[test]
+    fn bracketed_paste_invalid_utf8_does_not_over_advance() {
+        let mut p = InputParser::new();
+
+        // Invalid UTF-8 byte 0xff expands to 3-byte U+FFFD in `String::from_utf8_lossy`.
+        // Advancing by `pasted.len()` instead of raw `idx` either consumes subsequent
+        // keystrokes or panics past the end of the buffer.
+        let input = b"\x1b[200~\xff\x1b[201~abc";
+        let res = p.parse_as_vec(input, false);
+
+        assert_eq!(
+            vec![
+                InputEvent::Paste("\u{fffd}".to_owned()),
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::Char('a'),
+                    modifiers: Modifiers::NONE,
+                }),
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::Char('b'),
+                    modifiers: Modifiers::NONE,
+                }),
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::Char('c'),
+                    modifiers: Modifiers::NONE,
+                }),
+            ],
+            res
+        );
+
+        let res_eof = p.parse_as_vec(b"\x1b[200~\xff\x1b[201~", false);
+        assert_eq!(vec![InputEvent::Paste("\u{fffd}".to_owned())], res_eof);
     }
 
     #[test]
