@@ -690,6 +690,24 @@ impl Keyboard {
             }))?;
         }
 
+        // By default the X server sends a release before each auto-repeated
+        // press, which looks like the key is really going up and down. Ask it
+        // to send only the presses, so that a release means the key went up.
+        let detectable_repeat = xcb::xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let reply = connection.wait_for_reply(connection.send_request(&xcb::xkb::PerClientFlags {
+            device_spec: device_id as u16,
+            change: detectable_repeat,
+            value: detectable_repeat,
+            ctrls_to_change: xcb::xkb::BoolCtrl::empty(),
+            auto_ctrls: xcb::xkb::BoolCtrl::empty(),
+            auto_ctrls_values: xcb::xkb::BoolCtrl::empty(),
+        }));
+        match reply {
+            Ok(reply) if reply.value().contains(detectable_repeat) => {}
+            Ok(_) => log::warn!("X server does not support detectable key auto-repeat"),
+            Err(err) => log::warn!("Failed to enable detectable key auto-repeat: {err:#}"),
+        }
+
         let phys_code_map = build_physkeycode_map(&keymap);
         let label = "selected";
 
