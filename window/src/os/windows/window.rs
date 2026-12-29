@@ -45,7 +45,7 @@ use winapi::um::sysinfoapi::{GetTickCount, GetVersionExW};
 use winapi::um::uxtheme::{
     CloseThemeData, GetThemeFont, GetThemeSysFont, OpenThemeData, SetWindowTheme,
 };
-use winapi::um::wingdi::{LOGFONTW, MAKEPOINTS};
+use winapi::um::wingdi::{GetStockObject, BLACK_BRUSH, LOGFONTW, MAKEPOINTS};
 use winapi::um::winnt::OSVERSIONINFOW;
 use winapi::um::winuser::*;
 use windows::UI::Color as WUIColor;
@@ -431,7 +431,12 @@ impl Window {
             // The ID is defined in assets/windows/resource.rc
             hIcon: unsafe { LoadIconW(h_inst, MAKEINTRESOURCEW(0x101)) },
             hCursor: null_mut(),
-            hbrBackground: null_mut(),
+            // DWM composites the WebGPU surface over the window bitmap. Black clears its BGRA bytes.
+            hbrBackground: if config.front_end == config::FrontEndSelection::WebGpu {
+                unsafe { GetStockObject(BLACK_BRUSH as i32) as HBRUSH }
+            } else {
+                null_mut()
+            },
             lpszMenuName: null(),
             lpszClassName: class_name.as_ptr(),
         };
@@ -2973,7 +2978,7 @@ unsafe fn do_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
             mouse_button(hwnd, msg, wparam, lparam)
         }
         WM_DROPFILES => drop_files(hwnd, msg, wparam, lparam),
-        WM_ERASEBKGND => Some(1),
+        WM_ERASEBKGND if GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) == 0 => Some(1),
         WM_CLOSE => {
             if let Some(inner) = rc_from_hwnd(hwnd) {
                 let mut inner = inner.borrow_mut();
