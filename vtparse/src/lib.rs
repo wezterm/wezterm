@@ -314,6 +314,163 @@ const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC: usize = 64;
 const MAX_PARAMS: usize = 256;
 
+/// Maximum buffer capacity retained across escape sequences for `osc.buffer`
+/// and `apc_data`. Sequences up to 4 KiB reuse their warm allocation instead
+/// of calling `shrink_to_fit()` on every ESC/CSI/OSC/APC transition, while
+/// oversized payloads (such as inline images) still release heap memory.
+#[cfg(any(feature = "std", feature = "alloc"))]
+const MAX_RETAINED_BUFFER_CAPACITY: usize = 4096;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline(always)]
+fn clear_and_trim(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > MAX_RETAINED_BUFFER_CAPACITY {
+        buf.shrink_to_fit();
+    }
+}
+
+#[inline(always)]
+fn is_printable_ascii(b: u8) -> bool {
+    // 0x20..=0x7f: subtracting 0x20 wraps 0x00..=0x1f to 0xe0..=0xff (>= 0x60)
+    // and maps 0x20..=0x7f to 0x00..=0x5f (< 0x60).
+    b.wrapping_sub(0x20) < 0x60
+}
+
+#[inline(always)]
+fn is_osc_ascii(b: u8) -> bool {
+    is_printable_ascii(b) && b != b';'
+}
+
+/// Returns the length of the maximal leading prefix of `bytes` whose bytes all
+/// lie in the GL printable ASCII range `0x20..=0x7f`.
+#[inline]
+fn scan_printable_ascii(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let mut i = 0;
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::{
+            __m128i, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
+        };
+        // In two's-complement i8, 0x20..=0x7f are 32..=127 (> 31),
+        // 0x00..=0x1f are 0..=31 (<= 31), and 0x80..=0xff are -128..=-1 (<= 31).
+        // SAFETY: SSE2 is guaranteed by `target_feature = "sse2"`.
+        let lo = unsafe { _mm_set1_epi8(0x1f) };
+        while i + 16 <= len {
+            // SAFETY: `i + 16 <= len`, so `bytes.as_ptr().add(i)` is valid for a
+            // 16-byte unaligned read.
+            let chunk = unsafe { _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i) };
+            let mask = unsafe { _mm_movemask_epi8(_mm_cmpgt_epi8(chunk, lo)) } as u32;
+            if mask != 0xffff {
+                return i + ((!mask) as u16).trailing_zeros() as usize;
+            }
+            i += 16;
+        }
+    }
+
+    // Portable carry-free 8-byte SWAR scan for 0x20..=0x7f:
+    // For each lane byte `b` in 0..=255:
+    // - `(b & 0x7f) + 0x60` lies in 0x60..=0xdf <= 0xff (no cross-lane carry),
+    //   with bit 7 set iff `(b & 0x7f) >= 0x20`.
+    // - Masking with `!b & 0x80` requires bit 7 of `b` to be 0 (`b <= 0x7f`).
+    // Thus lane `k` of `valid` is 0x80 iff `0x20 <= b_k <= 0x7f` (0x00 otherwise),
+    // and `(valid ^ HI).trailing_zeros() >> 3` yields the first invalid lane 0..8.
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LO: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const ADD60: u64 = 0x6060_6060_6060_6060;
+    while i + 8 <= len {
+        let w = u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        let valid = !w & ((w & LO) + ADD60) & HI;
+        if valid != HI {
+            return i + ((valid ^ HI).trailing_zeros() >> 3) as usize;
+        }
+        i += 8;
+    }
+
+    while i < len && is_printable_ascii(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// Returns the length of the maximal leading prefix of `bytes` whose bytes all
+/// lie in `0x20..=0x7f` and are not `b';'` (0x3b).
+#[inline]
+fn scan_osc_ascii(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let mut i = 0;
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    {
+        use core::arch::x86_64::{
+            __m128i, _mm_andnot_si128, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128,
+            _mm_movemask_epi8, _mm_set1_epi8,
+        };
+        // SAFETY: SSE2 is guaranteed by `target_feature = "sse2"`.
+        let lo = unsafe { _mm_set1_epi8(0x1f) };
+        let semi = unsafe { _mm_set1_epi8(b';' as i8) };
+        while i + 16 <= len {
+            // SAFETY: `i + 16 <= len`, so `bytes.as_ptr().add(i)` is valid for a
+            // 16-byte unaligned read.
+            let chunk = unsafe { _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i) };
+            let printable = unsafe { _mm_cmpgt_epi8(chunk, lo) };
+            let is_semi = unsafe { _mm_cmpeq_epi8(chunk, semi) };
+            let valid = unsafe { _mm_andnot_si128(is_semi, printable) };
+            let mask = unsafe { _mm_movemask_epi8(valid) } as u32;
+            if mask != 0xffff {
+                return i + ((!mask) as u16).trailing_zeros() as usize;
+            }
+            i += 16;
+        }
+    }
+
+    // Portable carry-free 8-byte SWAR scan for `0x20..=0x7f` excluding `b';'`:
+    // `valid` checks `0x20..=0x7f` as above. For `z = w ^ SEMI`, each lane has
+    // `(z & 0x7f) + 0x7f <= 0xfe` (carry-free), and bit 7 of `((z & 0x7f) + 0x7f) | z`
+    // is 0 iff `z == 0` (i.e. `b == b';'`). Inverting and masking with `HI` sets bit 7
+    // exclusively on semicolon lanes.
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LO: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    const ADD60: u64 = 0x6060_6060_6060_6060;
+    const SEMI: u64 = 0x3b3b_3b3b_3b3b_3b3b;
+    while i + 8 <= len {
+        let w = u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        let valid = !w & ((w & LO) + ADD60) & HI;
+        let z = w ^ SEMI;
+        let is_semi = !(((z & LO) + LO) | z) & HI;
+        let bad = (valid ^ HI) | is_semi;
+        if bad != 0 {
+            return i + (bad.trailing_zeros() >> 3) as usize;
+        }
+        i += 8;
+    }
+
+    while i < len && is_osc_ascii(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
 struct OscState {
     #[cfg(any(feature = "std", feature = "alloc"))]
     buffer: Vec<u8>,
@@ -325,6 +482,42 @@ struct OscState {
 }
 
 impl OscState {
+    #[inline]
+    fn put_ascii_bytes(&mut self, bytes: &[u8]) {
+        if self.full || bytes.is_empty() {
+            return;
+        }
+
+        #[cfg(any(feature = "std", feature = "alloc"))]
+        {
+            self.buffer.extend_from_slice(bytes);
+            if self.num_params == 0 {
+                self.num_params = 1;
+            }
+        }
+
+        #[cfg(all(not(feature = "std"), not(feature = "alloc")))]
+        {
+            // Match byte-at-a-time `put()` truncation semantics on fixed-capacity
+            // `heapless::Vec`: fill any remaining capacity before setting `full`.
+            let avail = self.buffer.capacity() - self.buffer.len();
+            if bytes.len() <= avail {
+                let _ = self.buffer.extend_from_slice(bytes);
+                if self.num_params == 0 {
+                    self.num_params = 1;
+                }
+            } else {
+                if avail > 0 {
+                    let _ = self.buffer.extend_from_slice(&bytes[..avail]);
+                    if self.num_params == 0 {
+                        self.num_params = 1;
+                    }
+                }
+                self.full = true;
+            }
+        }
+    }
+
     fn put(&mut self, param: char) {
         if param == ';' {
             match self.num_params {
@@ -536,10 +729,8 @@ impl VTParser {
                 self.current_param.take();
                 #[cfg(any(feature = "std", feature = "alloc"))]
                 {
-                    self.apc_data.clear();
-                    self.apc_data.shrink_to_fit();
-                    self.osc.buffer.clear();
-                    self.osc.buffer.shrink_to_fit();
+                    clear_and_trim(&mut self.apc_data);
+                    clear_and_trim(&mut self.osc.buffer);
                 }
             }
             Action::Collect => {
@@ -594,12 +785,21 @@ impl VTParser {
             Action::Put => actor.dcs_put(param),
             Action::EscDispatch => {
                 self.finish_param();
-                actor.esc_dispatch(
-                    &self.as_integer_params()[0..self.num_params],
-                    &self.intermediates[0..self.num_intermediates],
-                    self.ignored_excess_intermediates,
-                    param,
-                );
+                if self.num_params == 0 {
+                    actor.esc_dispatch(
+                        &[],
+                        &self.intermediates[0..self.num_intermediates],
+                        self.ignored_excess_intermediates,
+                        param,
+                    );
+                } else {
+                    actor.esc_dispatch(
+                        &self.as_integer_params()[0..self.num_params],
+                        &self.intermediates[0..self.num_intermediates],
+                        self.ignored_excess_intermediates,
+                        param,
+                    );
+                }
             }
             Action::CsiDispatch => {
                 self.finish_param();
@@ -612,9 +812,10 @@ impl VTParser {
             }
             Action::Unhook => actor.dcs_unhook(),
             Action::OscStart => {
-                self.osc.buffer.clear();
                 #[cfg(any(feature = "std", feature = "alloc"))]
-                self.osc.buffer.shrink_to_fit();
+                clear_and_trim(&mut self.osc.buffer);
+                #[cfg(all(not(feature = "std"), not(feature = "alloc")))]
+                self.osc.buffer.clear();
                 self.osc.num_params = 0;
                 self.osc.full = false;
             }
@@ -638,14 +839,16 @@ impl VTParser {
                     params[limit - 1] = slice;
                     actor.osc_dispatch(&params[0..limit]);
                 }
+                #[cfg(any(feature = "std", feature = "alloc"))]
+                if self.osc.buffer.capacity() > MAX_RETAINED_BUFFER_CAPACITY {
+                    self.osc.buffer.clear();
+                    self.osc.buffer.shrink_to_fit();
+                }
             }
 
             Action::ApcStart => {
                 #[cfg(any(feature = "std", feature = "alloc"))]
-                {
-                    self.apc_data.clear();
-                    self.apc_data.shrink_to_fit();
-                }
+                clear_and_trim(&mut self.apc_data);
             }
             Action::ApcPut => {
                 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -750,8 +953,50 @@ impl VTParser {
     /// This may result in some number of calls to the methods on the
     /// provided `actor`.
     pub fn parse(&mut self, bytes: &[u8], actor: &mut dyn VTActor) {
-        for b in bytes {
-            self.parse_byte(*b, actor);
+        let mut i = 0;
+        let len = bytes.len();
+        while i < len {
+            match self.state {
+                State::Ground => {
+                    while i < len && is_printable_ascii(bytes[i]) {
+                        actor.print(bytes[i] as char);
+                        i += 1;
+                    }
+                    if i < len {
+                        self.parse_byte(bytes[i], actor);
+                        i += 1;
+                    }
+                }
+                State::OscString => {
+                    let run = scan_osc_ascii(&bytes[i..]);
+                    if run > 0 {
+                        self.osc.put_ascii_bytes(&bytes[i..i + run]);
+                        i += run;
+                        if i == len {
+                            break;
+                        }
+                    }
+                    self.parse_byte(bytes[i], actor);
+                    i += 1;
+                }
+                State::ApcString => {
+                    let run = scan_printable_ascii(&bytes[i..]);
+                    if run > 0 {
+                        #[cfg(any(feature = "std", feature = "alloc"))]
+                        self.apc_data.extend_from_slice(&bytes[i..i + run]);
+                        i += run;
+                        if i == len {
+                            break;
+                        }
+                    }
+                    self.parse_byte(bytes[i], actor);
+                    i += 1;
+                }
+                _ => {
+                    self.parse_byte(bytes[i], actor);
+                    i += 1;
+                }
+            }
         }
     }
 }
@@ -1163,5 +1408,202 @@ mod test {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn test_scan_printable_ascii_exhaustive() {
+        assert_eq!(scan_printable_ascii(b""), 0);
+
+        // Check every byte value 0..=255 at every offset across SSE2 (16B),
+        // SWAR (8B), and scalar tail boundaries.
+        let mut buf = [b'A'; 64];
+        for pos in 0..=33 {
+            for b in 0u8..=255 {
+                buf[pos] = b;
+                let expected = if (0x20..=0x7f).contains(&b) { 64 } else { pos };
+                assert_eq!(
+                    scan_printable_ascii(&buf),
+                    expected,
+                    "pos={} byte=0x{:02x}",
+                    pos,
+                    b
+                );
+            }
+            buf[pos] = b'A';
+        }
+
+        // Check all slice lengths 0..=36 (full printable and trailing stop byte).
+        for len in 0..=36 {
+            let mut v = vec![b'~'; len];
+            assert_eq!(scan_printable_ascii(&v), len);
+            if len > 0 {
+                v[len - 1] = 0x1f;
+                assert_eq!(scan_printable_ascii(&v), len - 1);
+                v[len - 1] = 0x80;
+                assert_eq!(scan_printable_ascii(&v), len - 1);
+                v[len - 1] = 0x20;
+                assert_eq!(scan_printable_ascii(&v), len);
+                v[len - 1] = 0x7f;
+                assert_eq!(scan_printable_ascii(&v), len);
+            }
+        }
+    }
+
+    #[test]
+    fn test_scan_osc_ascii_exhaustive() {
+        assert_eq!(scan_osc_ascii(b""), 0);
+
+        let mut buf = [b'A'; 64];
+        for pos in 0..=33 {
+            for b in 0u8..=255 {
+                buf[pos] = b;
+                let expected = if (0x20..=0x7f).contains(&b) && b != b';' {
+                    64
+                } else {
+                    pos
+                };
+                assert_eq!(
+                    scan_osc_ascii(&buf),
+                    expected,
+                    "pos={} byte=0x{:02x}",
+                    pos,
+                    b
+                );
+            }
+            buf[pos] = b'A';
+        }
+
+        for len in 0..=36 {
+            let mut v = vec![b'x'; len];
+            assert_eq!(scan_osc_ascii(&v), len);
+            if len > 0 {
+                v[len - 1] = b';';
+                assert_eq!(scan_osc_ascii(&v), len - 1);
+                v[len - 1] = b':';
+                assert_eq!(scan_osc_ascii(&v), len);
+                v[len - 1] = b'<';
+                assert_eq!(scan_osc_ascii(&v), len);
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_matches_parse_byte_all_states_and_chunks() {
+        let mut stream = Vec::new();
+        for b in 0u8..=255 {
+            stream.push(b);
+            stream.extend_from_slice(&[0x1b, b]);
+            stream.extend_from_slice(&[0x1b, b'[', b'1', b';', b, b'm']);
+            stream.extend_from_slice(&[0x1b, b']', b'0', b';', b, 0x07]);
+            stream.extend_from_slice(&[0x1b, b'_', b'G', b, 0x1b, b'\\']);
+            stream.extend_from_slice(&[0x1b, b'P', b'q', b, 0x1b, b'\\']);
+        }
+        // Long runs crossing 8/16/32/64 byte boundaries in Ground, OSC, and APC
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] {
+            stream.resize(stream.len() + len, b'a');
+            stream.extend_from_slice(b"\x1b]8;;");
+            stream.resize(stream.len() + len, b'u');
+            stream.extend_from_slice(b"\x1b\\");
+            stream.extend_from_slice(b"\x1b_G");
+            stream.resize(stream.len() + len, b'p');
+            stream.extend_from_slice(b"\x1b\\");
+        }
+        // UTF-8 inside Ground and OSC, including C1 ST encoded as UTF-8
+        stream.extend_from_slice("\x1b]0;caf\u{e9}\u{9c}hello\u{af}\u{8d}".as_bytes());
+        // OSC exceeding MAX_OSC parameters (exercises `full == true` in `put_ascii_bytes`)
+        stream.extend_from_slice(b"\x1b]");
+        for i in 0..MAX_OSC + 4 {
+            if i > 0 {
+                stream.push(b';');
+            }
+            stream.extend_from_slice(b"param_value_long_enough_for_simd");
+        }
+        stream.push(0x07);
+
+        let mut ref_parser = VTParser::new();
+        let mut ref_actor = CollectingVTActor::default();
+        for &b in &stream {
+            ref_parser.parse_byte(b, &mut ref_actor);
+        }
+        let expected = ref_actor.into_vec();
+
+        assert_eq!(parse_as_vec(&stream), expected);
+
+        for &chunk_size in &[1usize, 3, 7, 8, 15, 16, 17, 31, 32, 33, 64] {
+            let mut parser = VTParser::new();
+            let mut actor = CollectingVTActor::default();
+            for chunk in stream.chunks(chunk_size) {
+                parser.parse(chunk, &mut actor);
+            }
+            assert_eq!(
+                actor.into_vec(),
+                expected,
+                "chunk_size={} diverged from parse_byte",
+                chunk_size
+            );
+        }
+    }
+
+    #[test]
+    fn test_buffer_retention_policy() {
+        let mut parser = VTParser::new();
+        let mut actor = CollectingVTActor::default();
+
+        // Small OSC (<= MAX_RETAINED_BUFFER_CAPACITY) keeps its warm allocation
+        // across subsequent ESC/CSI/OSC transitions.
+        let small_osc = b"\x1b]8;;https://example.com/path/to/file.rs\x1b\\\x1b[0m";
+        parser.parse(small_osc, &mut actor);
+        let retained_cap = parser.osc.buffer.capacity();
+        assert!(
+            retained_cap > 0 && retained_cap <= MAX_RETAINED_BUFFER_CAPACITY,
+            "expected retained osc capacity in 1..={}, got {}",
+            MAX_RETAINED_BUFFER_CAPACITY,
+            retained_cap
+        );
+        let retained_ptr = parser.osc.buffer.as_ptr();
+
+        // A second same-size OSC reuses the exact same allocation without realloc.
+        parser.parse(small_osc, &mut actor);
+        assert_eq!(parser.osc.buffer.as_ptr(), retained_ptr);
+        assert_eq!(parser.osc.buffer.capacity(), retained_cap);
+
+        // Oversized OSC (> MAX_RETAINED_BUFFER_CAPACITY) releases its heap buffer
+        // once completed, both when terminated by BEL and when terminated by ESC \.
+        let mut large_osc = Vec::from(&b"\x1b]52;c;"[..]);
+        large_osc.resize(large_osc.len() + MAX_RETAINED_BUFFER_CAPACITY + 256, b'A');
+        large_osc.push(0x07);
+        parser.parse(&large_osc, &mut actor);
+        assert_eq!(
+            parser.osc.buffer.capacity(),
+            0,
+            "oversized BEL-terminated OSC buffer should shrink back to 0"
+        );
+
+        let mut large_osc_st = Vec::from(&b"\x1b]52;c;"[..]);
+        large_osc_st.resize(
+            large_osc_st.len() + MAX_RETAINED_BUFFER_CAPACITY + 256,
+            b'B',
+        );
+        large_osc_st.extend_from_slice(b"\x1b\\");
+        parser.parse(&large_osc_st, &mut actor);
+        assert_eq!(
+            parser.osc.buffer.capacity(),
+            0,
+            "oversized ST-terminated OSC buffer should shrink back to 0"
+        );
+
+        // Verify `clear_and_trim` boundary directly at `MAX_RETAINED_BUFFER_CAPACITY`
+        // and `MAX_RETAINED_BUFFER_CAPACITY + 1`.
+        let mut buf = Vec::with_capacity(MAX_RETAINED_BUFFER_CAPACITY);
+        buf.extend_from_slice(b"retained");
+        clear_and_trim(&mut buf);
+        assert!(buf.is_empty());
+        assert_eq!(buf.capacity(), MAX_RETAINED_BUFFER_CAPACITY);
+
+        let mut big = Vec::with_capacity(MAX_RETAINED_BUFFER_CAPACITY + 1);
+        big.extend_from_slice(b"trimmed");
+        clear_and_trim(&mut big);
+        assert!(big.is_empty());
+        assert_eq!(big.capacity(), 0);
     }
 }
