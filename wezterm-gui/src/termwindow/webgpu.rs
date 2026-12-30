@@ -352,11 +352,15 @@ impl WebGpuState {
             wgpu::CompositeAlphaMode::Auto
         };
 
-        // DWM expects alpha * sRGB(color). An sRGB target stores sRGB(alpha * color) instead.
+        // DWM and Core Animation expect alpha * sRGB(color), not sRGB(alpha * color).
+        let blend_in_srgb = (cfg!(windows)
+            && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
+            || (cfg!(target_os = "macos")
+                && adapter_info.backend == wgpu::Backend::Metal
+                && alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied);
         let pref_format_srgb = caps.formats[0].add_srgb_suffix();
         let unorm = pref_format_srgb.remove_srgb_suffix();
-        let (format, fragment_entry) = if cfg!(windows)
-            && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+        let (format, fragment_entry) = if blend_in_srgb
             && (config.window_background_opacity != 1.0 || !config.background.is_empty())
             && pref_format_srgb.is_srgb()
             && caps.formats.contains(&unorm)
