@@ -91,6 +91,7 @@ impl super::TermWindow {
             .sub((padding_left + border.left.get() as f32) as isize)
             .max(0) as f32)
             / self.render_metrics.cell_size.width as f32;
+        let raw_column = x;
         let x = if !pane.is_mouse_grabbed() {
             // Round the x coordinate so that we're a bit more forgiving of
             // the horizontal position when selecting cells
@@ -227,6 +228,7 @@ impl super::TermWindow {
         ) {
             self.mouse_event_terminal(
                 pane,
+                raw_column,
                 ClickPosition {
                     column: x,
                     row: y,
@@ -648,6 +650,7 @@ impl super::TermWindow {
     fn mouse_event_terminal(
         &mut self,
         mut pane: Arc<dyn Pane>,
+        raw_column: f32,
         position: ClickPosition,
         event: MouseEvent,
         context: &dyn WindowOps,
@@ -775,6 +778,18 @@ impl super::TermWindow {
             .get_viewport(pane.pane_id())
             .unwrap_or(dims.physical_top)
             + row as StableRowIndex;
+
+        if let Some(positions) = self
+            .pane_state(pane.pane_id())
+            .pixel_positions
+            .get(&stable_row)
+        {
+            let pane_left = position.column - column;
+            let px = (raw_column - pane_left as f32) * self.render_metrics.cell_size.width as f32;
+            if px >= 0. {
+                (column, x_pixel_offset) = positions.hit_test(px, !pane.is_mouse_grabbed());
+            }
+        }
 
         self.pane_state(pane.pane_id())
             .mouse_terminal_coords

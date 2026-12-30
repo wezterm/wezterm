@@ -34,6 +34,7 @@ impl crate::TermWindow {
         pos: &PositionedPane,
         layers: &mut TripleLayerQuadAllocator,
     ) -> anyhow::Result<()> {
+        self.pane_state(pos.pane.pane_id()).pixel_positions.clear();
         if self.config.use_box_model_render {
             return self.paint_pane_box_model(pos);
         }
@@ -424,6 +425,7 @@ impl crate::TermWindow {
                     let shape_hash = self.term_window.shape_hash_for_line(line);
 
                     let quad_key = LineQuadCacheKey {
+                        cols: self.dims.cols,
                         pane_id: self.pane_id,
                         password_input,
                         pane_is_active: self.pos.is_active,
@@ -458,6 +460,12 @@ impl crate::TermWindow {
                             false
                         };
                         if !expired && !hover_changed {
+                            if let Some(row) = &cached_quad.positions {
+                                self.term_window
+                                    .pane_state(self.pane_id)
+                                    .pixel_positions
+                                    .insert(stable_row, row.clone());
+                            }
                             cached_quad
                                 .layers
                                 .apply_to(self.layers)
@@ -534,7 +542,14 @@ impl crate::TermWindow {
                     buf.apply_to(self.layers)
                         .context("HeapQuadAllocator::apply_to")?;
 
+                    if let Some(row) = &render_result.positions {
+                        self.term_window
+                            .pane_state(self.pane_id)
+                            .pixel_positions
+                            .insert(stable_row, row.clone());
+                    }
                     let quad_value = LineQuadCacheValue {
+                        positions: render_result.positions,
                         layers: buf,
                         expires,
                         invalidate_on_hover_change: render_result.invalidate_on_hover_change,
