@@ -40,6 +40,7 @@ pub mod draw;
 pub mod fancy_tab_bar;
 pub mod paint;
 pub mod pane;
+pub(crate) mod pixel_positioning;
 pub mod screen_line;
 pub mod split;
 pub mod tab_bar;
@@ -55,6 +56,7 @@ pub struct CachedLineState {
 
 #[derive(Debug, Hash, Clone, PartialEq, Eq)]
 pub struct LineQuadCacheKey {
+    pub cols: usize,
     pub config_generation: usize,
     pub shape_generation: usize,
     pub quad_generation: usize,
@@ -75,6 +77,7 @@ pub struct LineQuadCacheKey {
 }
 
 pub struct LineQuadCacheValue {
+    pub(crate) positions: Option<Rc<pixel_positioning::PixelPositions>>,
     pub expires: Option<Instant>,
     pub layers: HeapQuadAllocator,
     // Only set if the line contains any hyperlinks, so
@@ -120,6 +123,7 @@ pub struct LineToElementShape {
 }
 
 pub struct RenderScreenLineResult {
+    pub(crate) positions: Option<Rc<pixel_positioning::PixelPositions>>,
     pub invalidate_on_hover_change: bool,
 }
 
@@ -444,7 +448,7 @@ impl crate::TermWindow {
         gl_state: &RenderState,
         layers: &mut TripleLayerQuadAllocator,
         layer_num: usize,
-        cell_idx: usize,
+        cell_x: Range<f32>,
         params: &RenderScreenLineParams,
         hsv: Option<config::HsbTransform>,
         glyph_color: LinearRgba,
@@ -496,13 +500,11 @@ impl crate::TermWindow {
         let texture_rect = TextureRect::new(origin, size);
 
         let mut quad = layers.allocate(layer_num)?;
-        let cell_width = params.render_metrics.cell_size.width as f32;
+        let cell_width = cell_x.end - cell_x.start;
         let cell_height = params.render_metrics.cell_size.height as f32;
         let pos_y = (self.dimensions.pixel_height as f32 / -2.) + params.top_pixel_y;
 
-        let pos_x = (self.dimensions.pixel_width as f32 / -2.)
-            + params.left_pixel_x
-            + (cell_idx as f32 * cell_width);
+        let pos_x = (self.dimensions.pixel_width as f32 / -2.) + params.left_pixel_x + cell_x.start;
 
         let (padding_left, padding_top, padding_right, padding_bottom) = image.padding();
 

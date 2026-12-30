@@ -250,14 +250,14 @@ impl crate::TermWindow {
         }
 
         for pos in panes {
-            if pos.is_active {
-                self.update_text_cursor(&pos);
-                if focused {
-                    pos.pane.advise_focus();
-                    mux::Mux::get().record_focus_for_current_identity(pos.pane.pane_id());
-                }
+            if pos.is_active && focused {
+                pos.pane.advise_focus();
+                mux::Mux::get().record_focus_for_current_identity(pos.pane.pane_id());
             }
             self.paint_pane(&pos, &mut layers).context("paint_pane")?;
+            if pos.is_active {
+                self.update_text_cursor(&pos);
+            }
         }
 
         if let Some(pane) = self.get_active_pane_or_overlay() {

@@ -193,6 +193,7 @@ pub struct OverlayState {
 
 #[derive(Default)]
 pub struct PaneState {
+    pixel_positions: HashMap<StableRowIndex, Rc<render::pixel_positioning::PixelPositions>>,
     /// If is_some(), the top row of the visible screen.
     /// Otherwise, the viewport is at the bottom of the
     /// scrollback.
@@ -2121,10 +2122,17 @@ impl TermWindow {
             };
             let (padding_left, padding_top) = self.padding_left_top();
 
+            let cell_width = self.render_metrics.cell_size.width;
+            let cursor_x = self
+                .pane_state(pos.pane.pane_id())
+                .pixel_positions
+                .get(&cursor.y)
+                .map_or(cursor.x as isize * cell_width, |row| {
+                    row.x(cursor.x).round() as isize
+                });
             let r = Rect::new(
                 Point::new(
-                    (((cursor.x + pos.left) as isize).max(0) * self.render_metrics.cell_size.width)
-                        .add(padding_left as isize),
+                    pos.left as isize * cell_width + cursor_x + padding_left as isize,
                     ((cursor.y + pos.top as isize - top).max(0)
                         * self.render_metrics.cell_size.height)
                         .add(tab_bar_height as isize)

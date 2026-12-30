@@ -1,4 +1,5 @@
 use crate::quad::{QuadTrait, TripleLayerQuadAllocator, TripleLayerQuadAllocatorTrait};
+use crate::termwindow::render::pixel_positioning::PixelPositions;
 use crate::termwindow::render::{
     resolve_fg_color_attr, same_hyperlink, update_next_frame_time, ClusterStyleCache,
     ComputeCellFgBgParams, ComputeCellFgBgResult, LineToElementParams, LineToElementShape,
@@ -33,6 +34,7 @@ impl crate::TermWindow {
             // For the sake of simplicity, we render both of them as part of
             // rendering the top row, so we have nothing more to do here.
             return Ok(RenderScreenLineResult {
+                positions: None,
                 invalidate_on_hover_change: false,
             });
         }
@@ -110,9 +112,6 @@ impl crate::TermWindow {
             0..0
         };
 
-        let cursor_range_pixels = params.left_pixel_x + cursor_range.start as f32 * cell_width
-            ..params.left_pixel_x + cursor_range.end as f32 * cell_width;
-
         let mut shaped = None;
         let mut invalidate_on_hover_change = false;
 
@@ -153,6 +152,47 @@ impl crate::TermWindow {
             let (shaped, invalidate_on_hover) = self.build_line_element_shape(params)?;
             invalidate_on_hover_change = invalidate_on_hover;
             shaped
+        };
+
+        let positions = params.use_pixel_positioning.then(|| {
+            let content_end = params
+                .line
+                .visible_cells()
+                .filter(|cell| cell.str() != " " || cell.attrs().images().is_some())
+                .map(|cell| cell.cell_index() + cell.width())
+                .last()
+                .unwrap_or(0);
+            let advances = shaped
+                .iter()
+                .flat_map(|item| item.glyph_info.iter())
+                .map(|info| {
+                    (
+                        info.pos.num_cells,
+                        info.glyph.x_advance.get() as f32 * width_scale,
+                    )
+                });
+            Rc::new(PixelPositions::from_advances(
+                advances,
+                cell_width,
+                params.pixel_width,
+                content_end.max(cursor_range.end),
+            ))
+        });
+        let x_at = |column: usize| {
+            positions
+                .as_ref()
+                .map_or(column as f32 * cell_width, |p| p.x(column))
+        };
+        let fit = positions.as_ref().map_or(1., |p| p.fit());
+        let glyph_scale = width_scale * fit;
+        let cursor_range_pixels = params.left_pixel_x + x_at(cursor_range.start)
+            ..params.left_pixel_x + x_at(cursor_range.end);
+        let image_x = |col: usize| {
+            let width = params.render_metrics.cell_size.width as f32;
+            match &positions {
+                Some(row) => row.x(col)..row.x(col + 1),
+                None => col as f32 * width..(col + 1) as f32 * width,
+            }
         };
 
         let bounding_rect = euclid::rect(
@@ -230,13 +270,13 @@ impl crate::TermWindow {
             if !bg_is_default {
                 let x = params.left_pixel_x
                     + if params.use_pixel_positioning {
-                        item.x_pos
+                        item.x_pos * glyph_scale
                     } else {
                         phys(cluster.first_cell_idx, num_cols, direction) as f32 * cell_width
                     };
 
                 let mut width = if params.use_pixel_positioning {
-                    item.pixel_width
+                    item.pixel_width * glyph_scale
                 } else {
                     cluster_width as f32 * cell_width
                 };
@@ -262,17 +302,19 @@ impl crate::TermWindow {
                 // Draw one per cell, otherwise curly underlines
                 // stretch across the whole span
                 for i in 0..cluster_width {
+                    let col = phys(cluster.first_cell_idx + i, num_cols, direction);
+                    let left = x_at(col);
+                    if params.use_pixel_positioning && left >= params.pixel_width {
+                        continue;
+                    }
+                    let right = if params.use_pixel_positioning {
+                        x_at(col + 1).min(params.pixel_width)
+                    } else {
+                        left + cell_width
+                    };
+                    let origin = gl_x + params.left_pixel_x;
                     let mut quad = layers.allocate(0).context("layers.allocate(0)")?;
-                    let x = gl_x
-                        + params.left_pixel_x
-                        + if params.use_pixel_positioning {
-                            item.x_pos
-                        } else {
-                            phys(cluster.first_cell_idx + i, num_cols, direction) as f32
-                                * cell_width
-                        };
-
-                    quad.set_position(x, pos_y, x + cell_width, pos_y + cell_height);
+                    quad.set_position(origin + left, pos_y, origin + right, pos_y + cell_height);
                     quad.set_hsv(hsv);
                     quad.set_has_color(false);
                     quad.set_texture(item.underline_tex_rect);
@@ -285,8 +327,13 @@ impl crate::TermWindow {
         // This always uses a physical x position, regardles of the line
         // direction.
         let selection_pixel_range = if !params.selection.is_empty() {
-            let start = params.left_pixel_x + (params.selection.start as f32 * cell_width);
-            let width = (params.selection.end - params.selection.start) as f32 * cell_width;
+            let left = x_at(params.selection.start);
+            let start = params.left_pixel_x + left;
+            let width = if params.use_pixel_positioning {
+                (x_at(params.selection.end).min(params.pixel_width) - left).max(0.)
+            } else {
+                (params.selection.end - params.selection.start) as f32 * cell_width
+            };
             let mut quad = self
                 .filled_rectangle(
                     layers,
@@ -306,8 +353,8 @@ impl crate::TermWindow {
         // Render composition/IME preview background
         if composition_width > 0 {
             if let Some(compose_bg) = &params.config.resolved_palette.compose_bg {
-                let start = params.left_pixel_x + (params.cursor.x as f32 * cell_width);
-                let width = composition_width as f32 * cell_width;
+                let start = cursor_range_pixels.start;
+                let width = cursor_range_pixels.end - start;
                 let mut quad = self
                     .filled_rectangle(
                         layers,
@@ -363,7 +410,7 @@ impl crate::TermWindow {
             });
             let pos_x = (self.dimensions.pixel_width as f32 / -2.)
                 + params.left_pixel_x
-                + (phys(params.cursor.x, num_cols, direction) as f32 * cell_width);
+                + x_at(phys(params.cursor.x, num_cols, direction));
 
             if let Some(shape) = cursor_shape {
                 let cursor_layer = match shape {
@@ -416,7 +463,7 @@ impl crate::TermWindow {
                     quad.set_position(
                         pos_x,
                         pos_y,
-                        pos_x + (cursor_range.end - cursor_range.start) as f32 * cell_width,
+                        pos_x + (cursor_range_pixels.end - cursor_range_pixels.start),
                         pos_y + cell_height,
                     );
                     quad.set_texture(
@@ -469,7 +516,7 @@ impl crate::TermWindow {
             // so that we can render it right-justified
             if direction == Direction::RightToLeft {
                 cluster_x_pos -= if params.use_pixel_positioning {
-                    item.pixel_width
+                    item.pixel_width * glyph_scale
                 } else {
                     cluster.width as f32 * cell_width
                 };
@@ -478,10 +525,7 @@ impl crate::TermWindow {
             for info in glyph_info.iter() {
                 let glyph = &info.glyph;
 
-                if params.use_pixel_positioning
-                    && params.left_pixel_x + cluster_x_pos + glyph.x_advance.get() as f32
-                        >= params.left_pixel_x + params.pixel_width
-                {
+                if params.use_pixel_positioning && cluster_x_pos >= params.pixel_width {
                     break;
                 }
 
@@ -493,7 +537,7 @@ impl crate::TermWindow {
                                 gl_state,
                                 layers,
                                 0,
-                                visual_cell_idx + glyph_idx,
+                                image_x(visual_cell_idx + glyph_idx),
                                 &params,
                                 hsv,
                                 item.fg_color,
@@ -530,12 +574,7 @@ impl crate::TermWindow {
                     if let Some(texture) = texture {
                         // TODO: clipping, but we can do that based on pixels
 
-                        let pos_x = cluster_x_pos
-                            + if params.use_pixel_positioning {
-                                (glyph.x_offset + glyph.bearing_x).get() as f32
-                            } else {
-                                0.
-                            };
+                        let pos_x = cluster_x_pos;
 
                         if pos_x > params.pixel_width {
                             log::trace!("breaking on overflow {} > {}", pos_x, params.pixel_width);
@@ -599,9 +638,9 @@ impl crate::TermWindow {
                             (left, i, right)
                         }
 
-                        let adjust = (glyph.x_offset + glyph.bearing_x).get() as f32;
+                        let adjust = (glyph.x_offset + glyph.bearing_x).get() as f32 * fit;
                         let texture_range = pos_x + adjust
-                            ..pos_x + adjust + (texture.coords.size.width as f32 * width_scale);
+                            ..pos_x + adjust + (texture.coords.size.width as f32 * glyph_scale);
 
                         // First bucket the ranges according to cursor position
                         let (left, mid, right) = range3(&texture_range, &cursor_range_pixels);
@@ -647,10 +686,21 @@ impl crate::TermWindow {
                                 continue;
                             }
 
+                            let (source_x, source_width) = if params.use_pixel_positioning {
+                                let texel = |x: f32| {
+                                    ((x - texture_range.start) / glyph_scale).round() as isize
+                                };
+                                (texel(range.start), texel(range.end) - texel(range.start))
+                            } else {
+                                (
+                                    (range.start - texture_range.start) as isize,
+                                    ((range.end - range.start) / width_scale) as isize,
+                                )
+                            };
                             let pixel_rect = euclid::rect(
-                                texture.coords.origin.x + (range.start - (pos_x + adjust)) as isize,
+                                texture.coords.origin.x + source_x,
                                 texture.coords.origin.y,
-                                ((range.end - range.start) / width_scale) as isize,
+                                source_width,
                                 texture.coords.size.height,
                             );
 
@@ -697,7 +747,7 @@ impl crate::TermWindow {
                 }
                 visual_cell_idx += info.pos.num_cells as usize;
                 cluster_x_pos += if params.use_pixel_positioning {
-                    glyph.x_advance.get() as f32 * width_scale
+                    glyph.x_advance.get() as f32 * glyph_scale
                 } else {
                     info.pos.num_cells as f32 * cell_width
                 };
@@ -707,7 +757,7 @@ impl crate::TermWindow {
                 Direction::RightToLeft => {
                     // And decrement it again
                     cluster_x_pos -= if params.use_pixel_positioning {
-                        item.pixel_width * width_scale
+                        item.pixel_width * glyph_scale
                     } else {
                         cluster.width as f32 * cell_width
                     };
@@ -722,7 +772,7 @@ impl crate::TermWindow {
                 gl_state,
                 layers,
                 2,
-                phys(cell_idx, num_cols, direction),
+                image_x(phys(cell_idx, num_cols, direction)),
                 &params,
                 hsv,
                 glyph_color,
@@ -733,6 +783,7 @@ impl crate::TermWindow {
         metrics::histogram!("render_screen_line").record(start.elapsed());
 
         Ok(RenderScreenLineResult {
+            positions,
             invalidate_on_hover_change,
         })
     }
