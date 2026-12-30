@@ -40,15 +40,59 @@ impl EnvEntry {
 }
 
 #[cfg(unix)]
+fn passwd_path(
+    uid: libc::uid_t,
+    capacity: usize,
+    select: fn(&libc::passwd) -> *const libc::c_char,
+) -> std::io::Result<Option<Vec<u8>>> {
+    use std::ffi::CStr;
+    use std::mem::MaybeUninit;
+    use std::{io, ptr};
+
+    let mut scratch = vec![0; capacity];
+    loop {
+        let mut entry = MaybeUninit::uninit();
+        let mut result = ptr::null_mut();
+        // The returned entry and its strings borrow only these local buffers.
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid,
+                entry.as_mut_ptr(),
+                scratch.as_mut_ptr().cast(),
+                scratch.len(),
+                &mut result,
+            )
+        };
+        match status {
+            libc::ERANGE => {
+                let additional = scratch.len().max(1);
+                scratch
+                    .try_reserve_exact(additional)
+                    .map_err(io::Error::other)?;
+                scratch.resize(scratch.len() + additional, 0);
+            }
+            0 if result.is_null() => return Ok(None),
+            0 => {
+                let path = select(unsafe { &*entry.as_ptr() });
+                if path.is_null() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "null passwd path",
+                    ));
+                }
+                return Ok(Some(unsafe { CStr::from_ptr(path) }.to_bytes().to_vec()));
+            }
+            error => return Err(io::Error::from_raw_os_error(error)),
+        }
+    }
+}
+
+#[cfg(unix)]
 fn get_shell() -> String {
     use nix::unistd::{access, AccessFlags};
-    use std::ffi::CStr;
-    use std::str;
-
-    let ent = unsafe { libc::getpwuid(libc::getuid()) };
-    if !ent.is_null() {
-        let shell = unsafe { CStr::from_ptr((*ent).pw_shell) };
-        match shell.to_str().map(str::to_owned) {
+    let shell = passwd_path(unsafe { libc::getuid() }, 1024, |entry| entry.pw_shell);
+    match shell {
+        Ok(Some(shell)) => match String::from_utf8(shell) {
             Err(err) => {
                 log::warn!(
                     "passwd database shell could not be \
@@ -66,7 +110,9 @@ fn get_shell() -> String {
                     return shell;
                 }
             }
-        }
+        },
+        Ok(None) => {}
+        Err(err) => log::warn!("passwd lookup failed: {err:#}, falling back to /bin/sh"),
     }
     "/bin/sh".into()
 }
@@ -578,16 +624,13 @@ impl CommandBuilder {
             return Ok(home_dir.into());
         }
 
-        let ent = unsafe { libc::getpwuid(libc::getuid()) };
-        if ent.is_null() {
-            Ok("/".into())
-        } else {
-            use std::ffi::CStr;
-            use std::str;
-            let home = unsafe { CStr::from_ptr((*ent).pw_dir) };
-            home.to_str()
-                .map(str::to_owned)
-                .context("failed to resolve home dir")
+        match passwd_path(unsafe { libc::getuid() }, 1024, |entry| entry.pw_dir) {
+            Ok(Some(home)) => String::from_utf8(home).context("failed to resolve home dir"),
+            Ok(None) => Ok("/".into()),
+            Err(err) => {
+                log::warn!("passwd lookup failed: {err:#}, falling back to /");
+                Ok("/".into())
+            }
         }
     }
 }
@@ -773,6 +816,15 @@ fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn passwd_lookup_retries_with_a_larger_buffer() {
+        let uid = unsafe { libc::getuid() };
+        let home = |entry: &libc::passwd| entry.pw_dir.cast_const();
+        let expected = passwd_path(uid, 1024, home).unwrap().unwrap();
+        assert_eq!(passwd_path(uid, 1, home).unwrap(), Some(expected));
+    }
 
     #[cfg(unix)]
     #[test]

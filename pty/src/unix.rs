@@ -1,10 +1,14 @@
 //! Working with pseudo-terminals
 
 use crate::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, PtySystem, SlavePty};
+
+#[cfg(test)]
+mod tests;
 use anyhow::{bail, Error};
 use filedescriptor::FileDescriptor;
 use libc::{self, winsize};
 use std::cell::RefCell;
+use std::convert::TryFrom;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -132,48 +136,67 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
     }
 }
 
-/// On Big Sur, Cocoa leaks various file descriptors to child processes,
-/// so we need to make a pass through the open descriptors beyond just the
-/// stdio descriptors and close them all out.
-/// This is approximately equivalent to the darwin `posix_spawnattr_setflags`
-/// option POSIX_SPAWN_CLOEXEC_DEFAULT which is used as a bit of a cheat
-/// on macOS.
-/// On Linux, gnome/mutter leak shell extension fds to wezterm too, so we
-/// also need to make an effort to clean up the mess.
+/// Mark open descriptors other than standard streams close-on-exec.
 ///
-/// This function enumerates the open filedescriptors in the current process
-/// and then will forcibly call close(2) on each open fd that is numbered
-/// 3 or higher, effectively closing all descriptors except for the stdio
-/// streams.
-///
-/// The implementation of this function relies on `/dev/fd` being available
-/// to provide the list of open fds.  Any errors in enumerating or closing
-/// the fds are silently ignored.
-pub fn close_random_fds() {
-    // FreeBSD, macOS and presumably other BSDish systems have /dev/fd as
-    // a directory listing the current fd numbers for the process.
-    //
-    // On Linux, /dev/fd is a symlink to /proc/self/fd
-    if let Ok(dir) = std::fs::read_dir("/dev/fd") {
-        let mut fds = vec![];
-        for entry in dir {
-            if let Some(num) = entry
-                .ok()
-                .map(|e| e.file_name())
-                .and_then(|s| s.into_string().ok())
-                .and_then(|n| n.parse::<libc::c_int>().ok())
-            {
-                if num > 2 {
-                    fds.push(num);
-                }
+/// Call this immediately before replacing the current process image. This
+/// changes descriptor flags in the caller, but leaves descriptors open if
+/// exec fails. Do not call it from a `pre_exec` callback, as preparing the
+/// fallback scan can allocate.
+pub fn mark_extra_fds_close_on_exec() -> io::Result<()> {
+    mark_descriptor_range(descriptor_scan_end()?)
+}
+
+fn descriptor_scan_end() -> io::Result<RawFd> {
+    let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let soft_limit = unsafe { limit.assume_init() }.rlim_cur;
+    let last_possible = RawFd::try_from(soft_limit.saturating_sub(1)).unwrap_or(RawFd::MAX);
+
+    // Include descriptors opened before a decrease in the limit.
+    let last_open = std::fs::read_dir("/dev/fd")
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
+        .max()
+        .unwrap_or(2);
+    Ok(last_possible.max(last_open))
+}
+
+fn mark_descriptor_range(scan_end: RawFd) -> io::Result<()> {
+    // The Rust spawn error pipe has to remain open until exec or the
+    // parent cannot distinguish a failed exec from a successful one.
+    #[cfg(target_os = "linux")]
+    if unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    } == 0
+    {
+        return Ok(());
+    }
+
+    for fd in 3..=scan_end {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags == -1 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EBADF) {
+                continue;
             }
+            return Err(err);
         }
-        for fd in fds {
-            unsafe {
-                libc::close(fd);
-            }
+        if flags & libc::FD_CLOEXEC == 0
+            && unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1
+        {
+            return Err(io::Error::last_os_error());
         }
     }
+    Ok(())
 }
 
 impl PtyFd {
@@ -230,6 +253,7 @@ impl PtyFd {
 
         let mut cmd = builder.as_command()?;
         let controlling_tty = builder.get_controlling_tty();
+        let scan_end = descriptor_scan_end()?;
 
         unsafe {
             cmd.stdin(self.as_stdio()?)
@@ -273,7 +297,7 @@ impl PtyFd {
                         }
                     }
 
-                    close_random_fds();
+                    mark_descriptor_range(scan_end)?;
 
                     if let Some(mask) = configured_umask {
                         libc::umask(mask);

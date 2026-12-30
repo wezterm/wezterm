@@ -797,7 +797,7 @@ fn delegate_to_gui(saver: UmaskSaver) -> anyhow::Result<()> {
         // references the mount point and if we close it as part of execing
         // the gui binary, the appimage gets unmounted before we can exec.
         if std::env::var_os("APPIMAGE").is_none() {
-            portable_pty::unix::close_random_fds();
+            portable_pty::unix::mark_extra_fds_close_on_exec()?;
         }
         let res = cmd.exec();
         return Err(anyhow::anyhow!("failed to exec {cmd:?}: {res:?}"));
