@@ -181,7 +181,32 @@ config.unix_domains = {
 
 ### Connecting into Windows Subsystem for Linux
 
-*Note: this only works with WSL 1. [WSL 2 doesn't support AF_UNIX interop](https://github.com/microsoft/WSL/issues/5961)*
+In most cases, you should use a [WslDomain](config/lua/WslDomain.md) instead
+of manually connecting over a unix socket. wezterm automatically creates a
+`WslDomain` for each installed WSL distribution, prefixing the distribution
+name with `WSL:`. For example, if `wsl -l -v` lists `Ubuntu-18.04`,
+you can start a new window in that distribution with:
+
+```console
+$ wezterm start --domain WSL:Ubuntu-18.04
+```
+
+or set [default_domain](config/lua/config/default_domain.md) to start in that
+distribution by default:
+
+```lua
+config.default_domain = 'WSL:Ubuntu-18.04'
+```
+
+Using a `WslDomain` also allows wezterm to use
+[shell integration](shell-integration.md) to track the current working
+directory inside WSL when spawning new tabs or splitting panes.
+
+The unix-socket configuration below is a lower-level alternative that runs a
+`wezterm-mux-server` inside WSL. It can be useful when you need that server's
+sessions to persist independently of the GUI, or when you need explicit control
+over the socket path or server command. It only works with WSL 1.
+[WSL 2 doesn't support AF_UNIX interop](https://github.com/microsoft/WSL/issues/5961).
 
 Inside your WSL instance, configure `.wezterm.lua` with this snippet:
 
