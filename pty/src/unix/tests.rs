@@ -1,7 +1,7 @@
 use std::convert::TryFrom;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -72,6 +72,14 @@ fn pty_spawn_does_not_inherit_extra_descriptors() {
     let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, target) };
     assert!(fd >= 3, "{}", io::Error::last_os_error());
     let _leaked = unsafe { File::from_raw_fd(fd) };
+    // The child check is negated, so make sure `/dev/fd/N` would identify an
+    // inherited descriptor; otherwise the test could pass vacuously.
+    let via_dev_fd = std::fs::metadata(format!("/dev/fd/{fd}")).unwrap();
+    let original = std::fs::metadata(&path.0).unwrap();
+    assert_eq!(
+        (via_dev_fd.dev(), via_dev_fd.ino()),
+        (original.dev(), original.ino())
+    );
     let pty = UnixPtySystem::default()
         .openpty(PtySize::default())
         .unwrap();
