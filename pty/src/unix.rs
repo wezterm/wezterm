@@ -143,67 +143,187 @@ fn tty_name(fd: RawFd) -> Option<PathBuf> {
 /// exec fails. Do not call it from a `pre_exec` callback, as preparing the
 /// fallback scan can allocate.
 pub fn mark_extra_fds_close_on_exec() -> io::Result<()> {
-    mark_descriptor_range(descriptor_scan_end()?)
+    DescriptorScan::prepare()?.mark_extra_fds_close_on_exec()
 }
 
-/// Descriptors opened by other threads between the `/dev/fd` scan and fork
-/// normally take the lowest free numbers, so a small margin above the highest
-/// open descriptor covers them without walking a potentially huge fd table.
-const CONCURRENT_OPEN_MARGIN: RawFd = 256;
-
-fn descriptor_scan_end() -> io::Result<RawFd> {
-    let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let soft_limit = unsafe { limit.assume_init() }.rlim_cur;
-    let last_possible = RawFd::try_from(soft_limit.saturating_sub(1)).unwrap_or(RawFd::MAX);
-
-    let Ok(dir) = std::fs::read_dir("/dev/fd") else {
-        return Ok(last_possible);
-    };
-    let last_open = dir
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
-        .max()
-        .unwrap_or(2);
-    // Include descriptors opened before a decrease in the limit.
-    Ok(last_open
-        .saturating_add(CONCURRENT_OPEN_MARGIN)
-        .min(last_possible)
-        .max(last_open))
+/// State prepared in the parent so that marking descriptors close-on-exec in
+/// the forked child neither allocates nor misses descriptors that other
+/// threads open between preparation and fork.
+struct DescriptorScan {
+    /// Highest descriptor the brute-force fallback has to visit. New
+    /// descriptors cannot be allocated at or above the soft limit, so only
+    /// descriptors that were already open above it need to extend the range.
+    scan_end: RawFd,
+    /// Buffer for `proc_pidinfo(PROC_PIDLISTFDS)`, sized in the parent.
+    #[cfg(target_os = "macos")]
+    listed: Vec<libc::proc_fdinfo>,
 }
 
-fn mark_descriptor_range(scan_end: RawFd) -> io::Result<()> {
-    // The Rust spawn error pipe has to remain open until exec or the
-    // parent cannot distinguish a failed exec from a successful one.
-    #[cfg(target_os = "linux")]
-    if unsafe {
-        libc::syscall(
-            libc::SYS_close_range,
-            3u32,
-            u32::MAX,
-            libc::CLOSE_RANGE_CLOEXEC,
-        )
-    } == 0
-    {
-        return Ok(());
-    }
-
-    for fd in 3..=scan_end {
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        if flags == -1 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EBADF) {
-                continue;
-            }
-            return Err(err);
-        }
-        if flags & libc::FD_CLOEXEC == 0
-            && unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1
-        {
+impl DescriptorScan {
+    fn prepare() -> io::Result<Self> {
+        let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == -1 {
             return Err(io::Error::last_os_error());
         }
+        let soft_limit = unsafe { limit.assume_init() }.rlim_cur;
+        let last_possible = RawFd::try_from(soft_limit.saturating_sub(1)).unwrap_or(RawFd::MAX);
+
+        // Keep filesystem enumeration (including its allocations) in the parent.
+        let open: Vec<RawFd> = std::fs::read_dir("/dev/fd")
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
+            .collect();
+        let last_open = open.iter().copied().max().unwrap_or(2);
+
+        Ok(Self {
+            scan_end: last_possible.max(last_open),
+            #[cfg(target_os = "macos")]
+            listed: vec![unsafe { mem::zeroed() }; open.len() + 1024],
+        })
+    }
+
+    /// Marks every descriptor above stderr close-on-exec. Runs after fork, so
+    /// it must not allocate, and it leaves std's exec-error pipe open until
+    /// exec so failures can still be reported to the parent.
+    fn mark_extra_fds_close_on_exec(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            )
+        } == 0
+        {
+            return Ok(());
+        }
+        self.mark_enumerated_fds()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mark_enumerated_fds(&mut self) -> io::Result<()> {
+        let dir = unsafe {
+            libc::open(
+                b"/proc/self/fd\0".as_ptr().cast(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if dir == -1 {
+            return mark_fd_range(self.scan_end);
+        }
+        let result = mark_proc_fd_entries(dir);
+        unsafe { libc::close(dir) };
+        match result {
+            Ok(()) => Ok(()),
+            Err(_) => mark_fd_range(self.scan_end),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mark_enumerated_fds(&mut self) -> io::Result<()> {
+        let entry_size = mem::size_of::<libc::proc_fdinfo>();
+        let capacity = libc::c_int::try_from(self.listed.len() * entry_size).unwrap_or(0);
+        let filled = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDLISTFDS,
+                0,
+                self.listed.as_mut_ptr().cast(),
+                capacity,
+            )
+        };
+        // A full buffer may have been truncated.
+        if filled <= 0 || filled >= capacity {
+            return mark_fd_range(self.scan_end);
+        }
+        for info in &self.listed[..filled as usize / entry_size] {
+            if info.proc_fd > 2 {
+                mark_fd(info.proc_fd)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn mark_enumerated_fds(&mut self) -> io::Result<()> {
+        mark_fd_range(self.scan_end)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mark_proc_fd_entries(dir: RawFd) -> io::Result<()> {
+    // `linux_dirent64` records are 8-byte aligned.
+    let mut buf = [0u64; 512];
+    loop {
+        let read = unsafe {
+            libc::syscall(
+                libc::SYS_getdents64,
+                dir,
+                buf.as_mut_ptr(),
+                mem::size_of_val(&buf),
+            )
+        };
+        if read < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if read == 0 {
+            return Ok(());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), read as usize) };
+        let mut offset = 0;
+        // d_ino (8) + d_off (8) + d_reclen (2) + d_type (1), then the name.
+        while offset + 19 < bytes.len() {
+            let reclen = usize::from(u16::from_ne_bytes([bytes[offset + 16], bytes[offset + 17]]));
+            if reclen == 0 || offset + reclen > bytes.len() {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            if let Some(fd) = parse_fd_name(&bytes[offset + 19..offset + reclen]) {
+                if fd > 2 && fd != dir {
+                    mark_fd(fd)?;
+                }
+            }
+            offset += reclen;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_fd_name(name: &[u8]) -> Option<RawFd> {
+    let mut fd: RawFd = 0;
+    let mut digits = 0;
+    for &byte in name.iter().take_while(|&&byte| byte != 0) {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        fd = fd.checked_mul(10)?.checked_add(RawFd::from(byte - b'0'))?;
+        digits += 1;
+    }
+    (digits > 0).then_some(fd)
+}
+
+fn mark_fd_range(scan_end: RawFd) -> io::Result<()> {
+    for fd in 3..=scan_end {
+        mark_fd(fd)?;
+    }
+    Ok(())
+}
+
+fn mark_fd(fd: RawFd) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags == -1 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EBADF) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    if flags & libc::FD_CLOEXEC == 0
+        && unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1
+    {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -262,7 +382,7 @@ impl PtyFd {
 
         let mut cmd = builder.as_command()?;
         let controlling_tty = builder.get_controlling_tty();
-        let scan_end = descriptor_scan_end()?;
+        let mut descriptors = DescriptorScan::prepare()?;
 
         unsafe {
             cmd.stdin(self.as_stdio()?)
@@ -306,7 +426,7 @@ impl PtyFd {
                         }
                     }
 
-                    mark_descriptor_range(scan_end)?;
+                    descriptors.mark_extra_fds_close_on_exec()?;
 
                     if let Some(mask) = configured_umask {
                         libc::umask(mask);

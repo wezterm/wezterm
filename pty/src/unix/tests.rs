@@ -57,19 +57,53 @@ fn pty_spawn_reports_missing_interpreter() {
 }
 
 #[test]
-fn pty_spawn_does_not_inherit_extra_descriptors() {
-    let (path, file) = TestFile::create(b"");
+fn enumeration_marks_descriptors_opened_after_preparation() {
+    let mut descriptors = DescriptorScan::prepare().unwrap();
+    // Leave nothing for the brute-force range so only enumeration can find
+    // the descriptor.
+    descriptors.scan_end = 2;
+    let (_path, file) = TestFile::create(b"");
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, high_fd_target()) };
+    assert!(fd >= 3, "{}", io::Error::last_os_error());
+    let _opened_late = unsafe { File::from_raw_fd(fd) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+        0
+    );
+
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "{}", io::Error::last_os_error());
+    if pid == 0 {
+        let marked = descriptors.mark_enumerated_fds().is_ok()
+            && unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0;
+        unsafe { libc::_exit(if marked { 0 } else { 1 }) };
+    }
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "status {:#x}",
+        status
+    );
+}
+
+fn high_fd_target() -> RawFd {
     let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
     let soft_limit = unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()), 0);
         limit.assume_init().rlim_cur
     };
+    RawFd::try_from(soft_limit.saturating_sub(1))
+        .unwrap_or(RawFd::MAX)
+        .min(512)
+}
+
+#[test]
+fn pty_spawn_does_not_inherit_extra_descriptors() {
+    let (path, file) = TestFile::create(b"");
     // Place the leaked descriptor well above the low numbers so the
     // non-close_range fallback must reach the highest open descriptor.
-    let target = RawFd::try_from(soft_limit.saturating_sub(1))
-        .unwrap_or(RawFd::MAX)
-        .min(512);
-    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, target) };
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, high_fd_target()) };
     assert!(fd >= 3, "{}", io::Error::last_os_error());
     let _leaked = unsafe { File::from_raw_fd(fd) };
     // The child check is negated, so make sure `/dev/fd/N` would identify an
