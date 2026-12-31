@@ -56,6 +56,7 @@ fn pty_spawn_reports_missing_interpreter() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn enumeration_marks_descriptors_opened_after_preparation() {
     let mut descriptors = DescriptorScan::prepare().unwrap();
