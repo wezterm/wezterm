@@ -1,3 +1,4 @@
+use std::convert::TryFrom;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -58,10 +59,19 @@ fn pty_spawn_reports_missing_interpreter() {
 #[test]
 fn pty_spawn_does_not_inherit_extra_descriptors() {
     let (path, file) = TestFile::create(b"");
-    let fd = file.as_raw_fd();
-    unsafe {
-        assert_eq!(libc::fcntl(fd, libc::F_SETFD, 0), 0);
-    }
+    let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
+    let soft_limit = unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()), 0);
+        limit.assume_init().rlim_cur
+    };
+    // Place the leaked descriptor well above the low numbers so the
+    // non-close_range fallback must reach the highest open descriptor.
+    let target = RawFd::try_from(soft_limit.saturating_sub(1))
+        .unwrap_or(RawFd::MAX)
+        .min(512);
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, target) };
+    assert!(fd >= 3, "{}", io::Error::last_os_error());
+    let _leaked = unsafe { File::from_raw_fd(fd) };
     let pty = UnixPtySystem::default()
         .openpty(PtySize::default())
         .unwrap();

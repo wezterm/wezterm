@@ -146,6 +146,11 @@ pub fn mark_extra_fds_close_on_exec() -> io::Result<()> {
     mark_descriptor_range(descriptor_scan_end()?)
 }
 
+/// Descriptors opened by other threads between the `/dev/fd` scan and fork
+/// normally take the lowest free numbers, so a small margin above the highest
+/// open descriptor covers them without walking a potentially huge fd table.
+const CONCURRENT_OPEN_MARGIN: RawFd = 256;
+
 fn descriptor_scan_end() -> io::Result<RawFd> {
     let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == -1 {
@@ -154,15 +159,19 @@ fn descriptor_scan_end() -> io::Result<RawFd> {
     let soft_limit = unsafe { limit.assume_init() }.rlim_cur;
     let last_possible = RawFd::try_from(soft_limit.saturating_sub(1)).unwrap_or(RawFd::MAX);
 
-    // Include descriptors opened before a decrease in the limit.
-    let last_open = std::fs::read_dir("/dev/fd")
-        .into_iter()
-        .flatten()
+    let Ok(dir) = std::fs::read_dir("/dev/fd") else {
+        return Ok(last_possible);
+    };
+    let last_open = dir
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
         .max()
         .unwrap_or(2);
-    Ok(last_possible.max(last_open))
+    // Include descriptors opened before a decrease in the limit.
+    Ok(last_open
+        .saturating_add(CONCURRENT_OPEN_MARGIN)
+        .min(last_possible)
+        .max(last_open))
 }
 
 fn mark_descriptor_range(scan_end: RawFd) -> io::Result<()> {
