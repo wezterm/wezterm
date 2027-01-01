@@ -352,8 +352,9 @@ impl WebGpuState {
             wgpu::CompositeAlphaMode::Auto
         };
 
-        // DWM and Core Animation expect alpha * sRGB(color), not sRGB(alpha * color).
-        let blend_in_srgb = (cfg!(windows)
+        // DWM, Wayland and Core Animation expect alpha * sRGB(color), not sRGB(alpha * color).
+        let blend_in_srgb = ((cfg!(windows)
+            || matches!(handle.window, RawWindowHandle::Wayland(_)))
             && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
             || (cfg!(target_os = "macos")
                 && adapter_info.backend == wgpu::Backend::Metal
