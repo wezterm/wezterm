@@ -338,12 +338,39 @@ impl WebGpuState {
 
         let queue = Arc::new(queue);
 
-        // Explicitly request an SRGB format, if available
-        let pref_format_srgb = caps.formats[0].add_srgb_suffix();
-        let format = if caps.formats.contains(&pref_format_srgb) {
-            pref_format_srgb
+        let alpha_mode = if caps
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+        {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else if caps
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+        {
+            wgpu::CompositeAlphaMode::PreMultiplied
         } else {
-            caps.formats[0]
+            wgpu::CompositeAlphaMode::Auto
+        };
+
+        // DWM, Wayland and Core Animation expect alpha * sRGB(color), not sRGB(alpha * color).
+        let blend_in_srgb = ((cfg!(windows)
+            || matches!(handle.window, RawWindowHandle::Wayland(_)))
+            && alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied)
+            || (cfg!(target_os = "macos")
+                && adapter_info.backend == wgpu::Backend::Metal
+                && alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied);
+        let pref_format_srgb = caps.formats[0].add_srgb_suffix();
+        let unorm = pref_format_srgb.remove_srgb_suffix();
+        let (format, fragment_entry) = if blend_in_srgb
+            && (config.window_background_opacity != 1.0 || !config.background.is_empty())
+            && pref_format_srgb.is_srgb()
+            && caps.formats.contains(&unorm)
+        {
+            (unorm, "fs_srgb")
+        } else if caps.formats.contains(&pref_format_srgb) {
+            (pref_format_srgb, "fs_main")
+        } else {
+            (caps.formats[0], "fs_main")
         };
 
         // Need to check that this is supported, as trying to set
@@ -371,19 +398,7 @@ impl WebGpuState {
             width: init_width,
             height: init_height,
             present_mode: wgpu::PresentMode::Fifo,
-            alpha_mode: if caps
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
-            {
-                wgpu::CompositeAlphaMode::PostMultiplied
-            } else if caps
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-            {
-                wgpu::CompositeAlphaMode::PreMultiplied
-            } else {
-                wgpu::CompositeAlphaMode::Auto
-            },
+            alpha_mode,
             view_formats,
             desired_maximum_frame_latency: 2,
         };
@@ -470,7 +485,7 @@ impl WebGpuState {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment_entry),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: config.format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),

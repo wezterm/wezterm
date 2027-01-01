@@ -89,6 +89,22 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+  return shade(in);
+}
+
+@fragment
+fn fs_srgb(in: VertexOutput) -> @location(0) vec4<f32> {
+  let color = shade(in);
+  let rgb = max(color.rgb, vec3<f32>(0.0));
+  let encoded = select(
+    1.055 * pow(rgb, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    12.92 * rgb,
+    rgb <= vec3<f32>(0.0031308)
+  );
+  return vec4<f32>(encoded, color.a);
+}
+
+fn shade(in: VertexOutput) -> vec4<f32> {
   var color: vec4<f32>;
   var linear_tex: vec4<f32> = textureSample(atlas_linear_tex, atlas_linear_sampler, in.tex);
   var nearest_tex: vec4<f32> = textureSample(atlas_nearest_tex, atlas_nearest_sampler, in.tex);
