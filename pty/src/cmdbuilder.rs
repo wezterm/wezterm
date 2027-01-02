@@ -666,7 +666,11 @@ impl CommandBuilder {
             block.extend(value.encode_wide());
             block.push(0);
         }
-        // and a final terminator for CreateProcessW
+        // CreateProcessW's Unicode environment block ends in two NULs,
+        // even when there are no entries.
+        if block.is_empty() {
+            block.push(0);
+        }
         block.push(0);
 
         block
@@ -772,6 +776,20 @@ fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_environment_block_terminates_empty_and_populated_blocks() {
+        let mut command = super::CommandBuilder::new("cmd.exe");
+        command.env_clear();
+        assert_eq!(command.environment_block(), [0, 0]);
+
+        command.env("PTY_TEST", "value");
+        assert_eq!(
+            command.environment_block(),
+            "PTY_TEST=value\0\0".encode_utf16().collect::<Vec<_>>()
+        );
+    }
+
     use super::*;
 
     #[cfg(unix)]
