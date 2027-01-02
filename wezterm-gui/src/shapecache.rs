@@ -187,6 +187,26 @@ mod test {
     }
 
     #[test]
+    fn color_bitmaps_fit_adjacent_cells_on_a_narrow_grid() {
+        let config = config::Configuration::new();
+        config.use_test();
+        let fonts = Rc::new(FontConfiguration::new(Some(config.get()), 96).unwrap());
+        let metrics = RenderMetrics::new(&fonts).unwrap().scale_cell_width(0.75);
+        let mut cache = GlyphCache::new_in_memory(&fonts, 128).unwrap();
+        let style = TextStyle::default();
+        let font = fonts.resolve_font(&style).unwrap();
+        let glyphs = cluster_and_shape(&metrics, &mut cache, &style, &font, "🔮😀");
+
+        assert_eq!(glyphs.len(), 2);
+        for glyph in glyphs {
+            assert_eq!(glyph.num_cells, 2);
+            assert!(glyph.bitmap_pixel_width > 0);
+            let right = glyph.bearing_x + glyph.bitmap_pixel_width as f32;
+            assert!(right <= 2.0 * metrics.cell_size.width as f32, "{:?}", glyph);
+        }
+    }
+
+    #[test]
     fn ligatures_fira() {
         config::use_test_configuration();
         let _ = env_logger::Builder::new()
