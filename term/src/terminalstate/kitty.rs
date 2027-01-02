@@ -69,13 +69,23 @@ impl KittyImageState {
 }
 
 impl TerminalState {
+    fn kitty_img_exists(&self, image_id: Option<u32>, image_number: Option<u32>) -> bool {
+        let resolved_id = match image_id.filter(|&id| id != 0) {
+            Some(id) => Some(id),
+            None => image_number
+                .filter(|&no| no != 0)
+                .and_then(|no| self.kitty_img.number_to_id.get(&no).copied()),
+        };
+        resolved_id.map_or(false, |id| self.kitty_img.id_to_data.contains_key(&id))
+    }
+
     fn kitty_img_place(
         &mut self,
         image_id: Option<u32>,
         image_number: Option<u32>,
         placement: KittyImagePlacement,
         verbosity: KittyImageVerbosity,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<u32> {
         let image_id = match image_id {
             Some(id) => id,
             None => *self
@@ -83,6 +93,7 @@ impl TerminalState {
                 .number_to_id
                 .get(
                     &image_number
+                        .filter(|&no| no != 0)
                         .ok_or_else(|| anyhow::anyhow!("no image_id or image_number specified!"))?,
                 )
                 .ok_or_else(|| {
@@ -142,20 +153,98 @@ impl TerminalState {
             placement.placement_id
         );
 
-        Ok(())
+        Ok(image_id)
     }
 
     fn kitty_img_inner(&mut self, img: KittyImage) -> anyhow::Result<()> {
-        match self
+        let (fallback_id, fallback_no, fallback_placement, fallback_verbosity) = {
+            let head = self.kitty_img.accumulator.first().unwrap_or(&img);
+            let mut verbosity = head.verbosity();
+            for chunk in self
+                .kitty_img
+                .accumulator
+                .iter()
+                .skip(1)
+                .chain(std::iter::once(&img))
+            {
+                verbosity = merge_kitty_verbosity(verbosity, chunk.verbosity());
+            }
+            match head {
+                KittyImage::TransmitData { transmit, .. } => (
+                    transmit.image_id.filter(|&id| id != 0),
+                    transmit.image_number.filter(|&no| no != 0),
+                    None,
+                    verbosity,
+                ),
+                KittyImage::TransmitDataAndDisplay {
+                    transmit,
+                    placement,
+                    ..
+                } => (
+                    transmit.image_id.filter(|&id| id != 0),
+                    transmit.image_number.filter(|&no| no != 0),
+                    placement.placement_id.filter(|&p| p != 0),
+                    verbosity,
+                ),
+                _ => (None, None, None, verbosity),
+            }
+        };
+
+        let coalesced = match self
             .coalesce_kitty_accumulation(img)
-            .context("coalesce_kitty_accumulation")?
+            .context("coalesce_kitty_accumulation")
         {
+            Ok(img) => img,
+            Err(err) => {
+                if fallback_id.is_some() || fallback_no.is_some() {
+                    self.kitty_send_response(
+                        fallback_verbosity,
+                        false,
+                        fallback_id,
+                        fallback_no,
+                        fallback_placement,
+                        format!("EINVAL:{:#}", err),
+                    );
+                }
+                return Err(err);
+            }
+        };
+
+        match coalesced {
             KittyImage::TransmitData {
                 transmit,
                 verbosity,
             } => {
-                self.kitty_img_transmit(transmit, verbosity)?;
-                Ok(())
+                let req_id = transmit.image_id.filter(|&id| id != 0);
+                let req_no = transmit.image_number.filter(|&no| no != 0);
+                match self.kitty_img_transmit(transmit) {
+                    Ok((image_id, image_number)) => {
+                        if image_id != 0 || image_number.is_some() {
+                            self.kitty_send_response(
+                                verbosity,
+                                true,
+                                Some(image_id),
+                                image_number,
+                                None,
+                                "OK".to_string(),
+                            );
+                        }
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if req_id.is_some() || req_no.is_some() {
+                            self.kitty_send_response(
+                                verbosity,
+                                false,
+                                req_id,
+                                req_no,
+                                None,
+                                format!("EINVAL:{:#}", err),
+                            );
+                        }
+                        Err(err)
+                    }
+                }
             }
             KittyImage::TransmitDataAndDisplay {
                 transmit,
@@ -163,9 +252,59 @@ impl TerminalState {
                 verbosity,
             } => {
                 log::trace!("TransmitDataAndDisplay {:#?} {:#?}", transmit, placement);
-                let image_number = transmit.image_number;
-                let image_id = self.kitty_img_transmit(transmit, verbosity)?;
-                self.kitty_img_place(Some(image_id), image_number, placement, verbosity)
+                let req_id = transmit.image_id.filter(|&id| id != 0);
+                let req_no = transmit.image_number.filter(|&no| no != 0);
+                let placement_id = placement.placement_id.filter(|&p| p != 0);
+                match self.kitty_img_transmit(transmit) {
+                    Ok((image_id, image_number)) => {
+                        match self.kitty_img_place(
+                            Some(image_id),
+                            image_number,
+                            placement,
+                            verbosity,
+                        ) {
+                            Ok(resolved_id) => {
+                                if resolved_id != 0 || image_number.is_some() {
+                                    self.kitty_send_response(
+                                        verbosity,
+                                        true,
+                                        Some(resolved_id),
+                                        image_number,
+                                        placement_id,
+                                        "OK".to_string(),
+                                    );
+                                }
+                                Ok(())
+                            }
+                            Err(err) => {
+                                if image_id != 0 || image_number.is_some() {
+                                    self.kitty_send_response(
+                                        verbosity,
+                                        false,
+                                        Some(image_id),
+                                        image_number,
+                                        placement_id,
+                                        format!("EINVAL:{:#}", err),
+                                    );
+                                }
+                                Err(err)
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if req_id.is_some() || req_no.is_some() {
+                            self.kitty_send_response(
+                                verbosity,
+                                false,
+                                req_id,
+                                req_no,
+                                placement_id,
+                                format!("EINVAL:{:#}", err),
+                            );
+                        }
+                        Err(err)
+                    }
+                }
             }
             _ => anyhow::bail!("impossible KittImage variant"),
         }
@@ -185,6 +324,7 @@ impl TerminalState {
                         true,
                         transmit.image_id,
                         transmit.image_number,
+                        None,
                         "OK".to_string(),
                     );
                 }
@@ -194,6 +334,7 @@ impl TerminalState {
                         false,
                         transmit.image_id,
                         transmit.image_number,
+                        None,
                         format!("ERROR:{:#}", err),
                     );
                 }
@@ -236,7 +377,58 @@ impl TerminalState {
                 placement,
                 verbosity,
             } => {
-                self.kitty_img_place(image_id, image_number, placement, verbosity)?;
+                let req_id = image_id.filter(|&id| id != 0);
+                let req_no = image_number.filter(|&no| no != 0);
+                let placement_id = placement.placement_id.filter(|&p| p != 0);
+                if req_id.is_some() && req_no.is_some() {
+                    let msg = "cannot use both i= and I= in the same request";
+                    self.kitty_send_response(
+                        verbosity,
+                        false,
+                        req_id,
+                        req_no,
+                        placement_id,
+                        format!("EINVAL:{}", msg),
+                    );
+                    anyhow::bail!("{}", msg);
+                }
+                let place_id = if req_id.is_none() && req_no.is_some() {
+                    None
+                } else {
+                    image_id
+                };
+                match self.kitty_img_place(place_id, req_no, placement, verbosity) {
+                    Ok(resolved_id) => {
+                        if resolved_id != 0 || req_no.is_some() {
+                            self.kitty_send_response(
+                                verbosity,
+                                true,
+                                Some(resolved_id),
+                                req_no,
+                                placement_id,
+                                "OK".to_string(),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        if req_id.is_some() || req_no.is_some() {
+                            let code = if self.kitty_img_exists(req_id, req_no) {
+                                "EINVAL"
+                            } else {
+                                "ENOENT"
+                            };
+                            self.kitty_send_response(
+                                verbosity,
+                                false,
+                                req_id,
+                                req_no,
+                                placement_id,
+                                format!("{}:{:#}", code, err),
+                            );
+                        }
+                        return Err(err);
+                    }
+                }
             }
             KittyImage::Delete {
                 what:
@@ -354,6 +546,7 @@ impl TerminalState {
         success: bool,
         image_id: Option<u32>,
         image_no: Option<u32>,
+        placement_id: Option<u32>,
         message: String,
     ) {
         match verbosity {
@@ -370,19 +563,20 @@ impl TerminalState {
 
         log::trace!("Query Response: {}", message);
 
-        match (image_id, image_no) {
-            (Some(id), Some(no)) => {
-                write!(self.writer, "\x1b_GI={},i={};{}\x1b\\", no, id, message).ok();
-            }
-            (Some(id), None) => {
-                write!(self.writer, "\x1b_Gi={};{}\x1b\\", id, message).ok();
-            }
-            (None, Some(no)) => {
-                write!(self.writer, "\x1b_GI={};{}\x1b\\", no, message).ok();
-            }
-            (None, None) => {
-                write!(self.writer, "\x1b_G{}\x1b\\", message).ok();
-            }
+        let mut keys = Vec::with_capacity(3);
+        if let Some(id) = image_id.filter(|&id| id != 0) {
+            keys.push(format!("i={}", id));
+        }
+        if let Some(no) = image_no.filter(|&no| no != 0) {
+            keys.push(format!("I={}", no));
+        }
+        if let Some(p) = placement_id.filter(|&p| p != 0) {
+            keys.push(format!("p={}", p));
+        }
+        if keys.is_empty() {
+            write!(self.writer, "\x1b_G{}\x1b\\", message).ok();
+        } else {
+            write!(self.writer, "\x1b_G{};{}\x1b\\", keys.join(","), message).ok();
         }
         self.writer.flush().ok();
     }
@@ -401,6 +595,7 @@ impl TerminalState {
                         false,
                         frame.image_id,
                         frame.image_number,
+                        None,
                         "ENOENT".to_string(),
                     );
                     anyhow::bail!("no such image_number {}", no);
@@ -412,6 +607,7 @@ impl TerminalState {
                     false,
                     frame.image_id,
                     frame.image_number,
+                    None,
                     "ENOENT".to_string(),
                 );
                 anyhow::anyhow!("no image_id")
@@ -424,6 +620,7 @@ impl TerminalState {
                 false,
                 frame.image_id,
                 frame.image_number,
+                None,
                 "ENOENT".to_string(),
             );
             anyhow::anyhow!("missing source frame")
@@ -434,6 +631,7 @@ impl TerminalState {
                 false,
                 frame.image_id,
                 frame.image_number,
+                None,
                 "ENOENT".to_string(),
             );
             anyhow::anyhow!("missing target frame")
@@ -583,6 +781,7 @@ impl TerminalState {
                     false,
                     Some(image_id),
                     image_number,
+                    None,
                     "ENOENT".to_string(),
                 );
                 anyhow::bail!(
@@ -745,9 +944,11 @@ impl TerminalState {
         transmit: KittyImageTransmit,
     ) -> anyhow::Result<(u32, Option<u32>, ImageDataType)> {
         log::trace!("transmit {:?}", transmit);
-        let (id, no) = match (transmit.image_id, transmit.image_number) {
+        let (id, no) = match (
+            transmit.image_id.filter(|&id| id != 0),
+            transmit.image_number.filter(|&no| no != 0),
+        ) {
             (Some(_), Some(_)) => {
-                // TODO: send an EINVAL error back here
                 anyhow::bail!("cannot use both i= and I= in the same request");
             }
             (None, None) => {
@@ -825,8 +1026,7 @@ impl TerminalState {
     fn kitty_img_transmit(
         &mut self,
         transmit: KittyImageTransmit,
-        verbosity: KittyImageVerbosity,
-    ) -> anyhow::Result<u32> {
+    ) -> anyhow::Result<(u32, Option<u32>)> {
         let (image_id, image_number, img) = self.kitty_img_transmit_inner(transmit)?;
         self.kitty_img.max_image_id = self.kitty_img.max_image_id.max(image_id);
 
@@ -835,17 +1035,7 @@ impl TerminalState {
             .context("storing image data")?;
         self.kitty_img.record_id_to_data(image_id, img);
 
-        if image_number.is_some() {
-            self.kitty_send_response(
-                verbosity,
-                true,
-                Some(image_id),
-                image_number,
-                "OK".to_string(),
-            );
-        }
-
-        Ok(image_id)
+        Ok((image_id, image_number))
     }
 
     fn coalesce_kitty_accumulation(&mut self, img: KittyImage) -> anyhow::Result<KittyImage> {
@@ -855,31 +1045,38 @@ impl TerminalState {
             let mut data = vec![];
             let mut trans;
             let place;
-            let final_verbosity = img.verbosity();
+            let first_verbosity;
 
             self.kitty_img.accumulator.push(img);
 
             let mut empty_data = KittyImageData::Direct(String::new());
             match self.kitty_img.accumulator.remove(0) {
-                KittyImage::TransmitData { transmit, .. } => {
+                KittyImage::TransmitData {
+                    transmit,
+                    verbosity,
+                } => {
                     trans = transmit;
                     place = None;
+                    first_verbosity = verbosity;
                     std::mem::swap(&mut empty_data, &mut trans.data);
                 }
                 KittyImage::TransmitDataAndDisplay {
                     transmit,
                     placement,
-                    ..
+                    verbosity,
                 } => {
                     place = Some(placement);
                     trans = transmit;
+                    first_verbosity = verbosity;
                     std::mem::swap(&mut empty_data, &mut trans.data);
                 }
                 _ => unreachable!(),
             }
+            let mut effective_verbosity = first_verbosity;
             data.push(empty_data);
 
             for item in self.kitty_img.accumulator.drain(..) {
+                effective_verbosity = merge_kitty_verbosity(effective_verbosity, item.verbosity());
                 match item {
                     KittyImage::TransmitData { transmit, .. }
                     | KittyImage::TransmitDataAndDisplay { transmit, .. } => {
@@ -912,15 +1109,27 @@ impl TerminalState {
                 Ok(KittyImage::TransmitDataAndDisplay {
                     transmit: trans,
                     placement,
-                    verbosity: final_verbosity,
+                    verbosity: effective_verbosity,
                 })
             } else {
                 Ok(KittyImage::TransmitData {
                     transmit: trans,
-                    verbosity: final_verbosity,
+                    verbosity: effective_verbosity,
                 })
             }
         }
+    }
+}
+
+fn merge_kitty_verbosity(a: KittyImageVerbosity, b: KittyImageVerbosity) -> KittyImageVerbosity {
+    match (a, b) {
+        (KittyImageVerbosity::Quiet, _) | (_, KittyImageVerbosity::Quiet) => {
+            KittyImageVerbosity::Quiet
+        }
+        (KittyImageVerbosity::OnlyErrors, _) | (_, KittyImageVerbosity::OnlyErrors) => {
+            KittyImageVerbosity::OnlyErrors
+        }
+        _ => KittyImageVerbosity::Verbose,
     }
 }
 
