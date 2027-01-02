@@ -338,7 +338,7 @@ impl FreeTypeRasterizer {
             });
         }
 
-        let mut source_image = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        let source_image = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
             width as u32,
             height as u32,
             data,
@@ -353,25 +353,19 @@ impl FreeTypeRasterizer {
             )
         })?;
 
-        // emoji glyphs don't always fill the bitmap size, so we compute
-        // the non-transparent bounds
-
-        let mut cropped = crate::rasterizer::crop_to_non_transparent(&mut source_image).to_image();
+        let (mut cropped, bearing_x, bearing_y) = crate::rasterizer::crop_to_non_transparent(
+            &source_image,
+            ft_glyph.bitmap_left,
+            ft_glyph.bitmap_top,
+        );
         crate::rasterizer::swap_red_and_blue(&mut cropped);
 
-        let dest_width = cropped.width() as usize;
-        let dest_height = cropped.height() as usize;
-
         Ok(RasterizedGlyph {
+            height: cropped.height() as usize,
+            width: cropped.width() as usize,
             data: cropped.into_vec(),
-            height: dest_height,
-            width: dest_width,
-            bearing_x: PixelLength::new(
-                f64::from(ft_glyph.bitmap_left) * (dest_width as f64 / width as f64),
-            ),
-            bearing_y: PixelLength::new(
-                f64::from(ft_glyph.bitmap_top) * (dest_height as f64 / height as f64),
-            ),
+            bearing_x,
+            bearing_y,
             has_color: self.has_color,
             is_scaled,
         })

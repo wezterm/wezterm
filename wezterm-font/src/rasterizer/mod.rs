@@ -62,61 +62,65 @@ pub(crate) fn swap_red_and_blue<Container: std::ops::Deref<Target = [u8]> + std:
     }
 }
 
-pub(crate) fn crop_to_non_transparent<'a, Container>(
-    image: &'a mut image::ImageBuffer<Rgba<u8>, Container>,
-) -> image::SubImage<&'a mut ImageBuffer<Rgba<u8>, Container>>
+pub(crate) fn crop_to_non_transparent<Container>(
+    image: &ImageBuffer<Rgba<u8>, Container>,
+    bitmap_left: i32,
+    bitmap_top: i32,
+) -> (image::RgbaImage, PixelLength, PixelLength)
 where
-    Container: std::ops::Deref<Target = [u8]>,
+    Container: std::ops::Deref<Target = [u8]> + 'static,
 {
-    let width = image.width();
-    let height = image.height();
-
-    let mut first_line = None;
-    let mut first_col = None;
-    let mut last_col = None;
-    let mut last_line = None;
-
-    for (y, row) in image.rows().enumerate() {
-        for (x, pixel) in row.enumerate() {
-            let alpha = pixel[3];
-            if alpha != 0 {
-                if first_line.is_none() {
-                    first_line = Some(y);
-                }
-                first_col = match first_col.take() {
-                    Some(other) if x < other => Some(x),
-                    Some(other) => Some(other),
-                    None => Some(x),
-                };
-            }
-        }
-    }
-    for (y, row) in image.rows().enumerate().rev() {
-        for (x, pixel) in row.enumerate().rev() {
-            let alpha = pixel[3];
-            if alpha != 0 {
-                if last_line.is_none() {
-                    last_line = Some(y);
-                }
-                last_col = match last_col.take() {
-                    Some(other) if x > other => Some(x),
-                    Some(other) => Some(other),
-                    None => Some(x),
-                };
-            }
+    let (width, height) = image.dimensions();
+    let (mut left, mut top) = (width, height);
+    let (mut right, mut bottom) = (0, 0);
+    for (x, y, pixel) in image.enumerate_pixels() {
+        if pixel[3] != 0 {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
         }
     }
 
-    let first_col = first_col.unwrap_or(0) as u32;
-    let first_line = first_line.unwrap_or(0) as u32;
-    let last_col = last_col.unwrap_or(width as usize) as u32;
-    let last_line = last_line.unwrap_or(height as usize) as u32;
+    if right == 0 {
+        (left, top, right, bottom) = (0, 0, width, height);
+    }
 
-    image::imageops::crop(
-        image,
-        first_col,
-        first_line,
-        last_col - first_col,
-        last_line - first_line,
+    let cropped = image::imageops::crop_imm(image, left, top, right - left, bottom - top);
+    // FreeType measures up from the baseline, while bitmap rows increase downwards.
+    (
+        cropped.to_image(),
+        PixelLength::new(f64::from(bitmap_left) + f64::from(left)),
+        PixelLength::new(f64::from(bitmap_top) - f64::from(top)),
     )
+}
+
+#[test]
+fn asymmetric_crop_preserves_glyph_position_and_edge_pixels() {
+    let mut bitmap = image::RgbaImage::new(10, 8);
+    bitmap.put_pixel(3, 1, Rgba([255; 4]));
+    bitmap.put_pixel(5, 4, Rgba([1; 4]));
+
+    let (cropped, x, y) = crop_to_non_transparent(&bitmap, -2, 6);
+    assert_eq!((x.get(), y.get()), (1.0, 5.0));
+    assert_eq!(cropped.dimensions(), (3, 4));
+    assert_eq!(cropped[(0, 0)], Rgba([255; 4]));
+    assert_eq!(cropped[(2, 3)], Rgba([1; 4]));
+}
+
+#[test]
+fn single_ink_pixel_survives_cropping() {
+    let mut bitmap = image::RgbaImage::new(4, 3);
+    bitmap.put_pixel(3, 2, Rgba([255; 4]));
+    let (cropped, x, y) = crop_to_non_transparent(&bitmap, 0, 1);
+    assert_eq!(cropped.dimensions(), (1, 1));
+    assert_eq!((x.get(), y.get()), (3.0, -1.0));
+}
+
+#[test]
+fn fully_transparent_bitmap_keeps_its_bounds() {
+    let bitmap = image::RgbaImage::new(4, 3);
+    let (cropped, x, y) = crop_to_non_transparent(&bitmap, -1, 2);
+    assert_eq!(cropped, bitmap);
+    assert_eq!((x.get(), y.get()), (-1.0, 2.0));
 }
