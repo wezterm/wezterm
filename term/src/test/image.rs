@@ -124,3 +124,262 @@ fn kitty_frame_edit_keeps_the_stored_hash_current() {
 
     assert_ne!(edited_hash, transmitted_hash);
 }
+
+struct SharedWriter {
+    buf: Arc<Mutex<Vec<u8>>>,
+    flushed: std::sync::mpsc::Sender<()>,
+}
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buf.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.flushed.send(());
+        Ok(())
+    }
+}
+
+fn kitty_test_term() -> (Terminal, Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>) {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let term = Terminal::new(
+        TerminalSize {
+            rows: 5,
+            cols: 20,
+            pixel_width: 20 * 8,
+            pixel_height: 5 * 16,
+            dpi: 0,
+        },
+        Arc::new(TestTermConfig { scrollback: 0 }),
+        "WezTerm",
+        "O_o",
+        Box::new(SharedWriter {
+            buf: Arc::clone(&output),
+            flushed: tx,
+        }),
+    );
+    (term, output, rx)
+}
+
+fn wait_for_output(
+    output: &Arc<Mutex<Vec<u8>>>,
+    flushed: &std::sync::mpsc::Receiver<()>,
+) -> String {
+    flushed
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("timed out waiting for kitty response flush");
+    while flushed.try_recv().is_ok() {}
+    let bytes = std::mem::take(&mut *output.lock().unwrap());
+    String::from_utf8(bytes).expect("valid utf-8 response")
+}
+
+fn finish_and_take_output(
+    term: Terminal,
+    output: Arc<Mutex<Vec<u8>>>,
+    flushed: std::sync::mpsc::Receiver<()>,
+) -> String {
+    drop(term);
+    loop {
+        match flushed.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(()) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for kitty writer thread to drain");
+            }
+        }
+    }
+    let bytes = std::mem::take(&mut *output.lock().unwrap());
+    String::from_utf8(bytes).expect("valid utf-8 response")
+}
+
+#[test]
+fn kitty_transmit_and_display_with_image_id_responds_ok() {
+    let (mut term, output, flushed) = kitty_test_term();
+
+    let seq = format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=42;{}\x1b\\", TINY_RGBA_BASE64);
+    term.advance_bytes(seq.as_bytes());
+    k9::assert_equal!(wait_for_output(&output, &flushed), "\x1b_Gi=42;OK\x1b\\");
+
+    // p=0 must be omitted from the response
+    let seq_zero_placement = format!(
+        "\x1b_Ga=T,t=d,f=32,s=2,v=2,i=44,p=0;{}\x1b\\",
+        TINY_RGBA_BASE64
+    );
+    term.advance_bytes(seq_zero_placement.as_bytes());
+    k9::assert_equal!(wait_for_output(&output, &flushed), "\x1b_Gi=44;OK\x1b\\");
+
+    let seq_with_placement = format!(
+        "\x1b_Ga=T,t=d,f=32,s=2,v=2,i=43,p=7;{}\x1b\\",
+        TINY_RGBA_BASE64
+    );
+    term.advance_bytes(seq_with_placement.as_bytes());
+    k9::assert_equal!(
+        wait_for_output(&output, &flushed),
+        "\x1b_Gi=43,p=7;OK\x1b\\"
+    );
+    k9::assert_equal!(finish_and_take_output(term, output, flushed), "");
+}
+
+#[test]
+fn kitty_transmit_and_display_placement_responses() {
+    let (mut term, output, flushed) = kitty_test_term();
+
+    // Transmit only with explicit i=
+    let transmit = format!("\x1b_Ga=t,t=d,f=32,s=2,v=2,i=10;{}\x1b\\", TINY_RGBA_BASE64);
+    term.advance_bytes(transmit.as_bytes());
+    k9::assert_equal!(wait_for_output(&output, &flushed), "\x1b_Gi=10;OK\x1b\\");
+
+    // Display previously transmitted image with placement id (a=p,i=10,p=3)
+    term.advance_bytes(b"\x1b_Ga=p,i=10,p=3\x1b\\");
+    k9::assert_equal!(
+        wait_for_output(&output, &flushed),
+        "\x1b_Gi=10,p=3;OK\x1b\\"
+    );
+
+    // Display existing image with invalid placement geometry (r=0,h=0) -> EINVAL
+    term.advance_bytes(b"\x1b_Ga=p,i=10,p=6,r=0,h=0\x1b\\");
+    let einval_resp = wait_for_output(&output, &flushed);
+    assert!(
+        einval_resp.starts_with("\x1b_Gi=10,p=6;EINVAL:") && einval_resp.ends_with("\x1b\\"),
+        "expected EINVAL response for invalid placement on existing image, got {:?}",
+        einval_resp
+    );
+
+    // Display non-existent image should return ENOENT with i= and p=
+    term.advance_bytes(b"\x1b_Ga=p,i=999,p=4\x1b\\");
+    let err_resp = wait_for_output(&output, &flushed);
+    assert!(
+        err_resp.starts_with("\x1b_Gi=999,p=4;ENOENT:") && err_resp.ends_with("\x1b\\"),
+        "expected ENOENT response for missing image, got {:?}",
+        err_resp
+    );
+
+    // Specifying both i= and I= in Display must return EINVAL
+    term.advance_bytes(b"\x1b_Ga=p,i=10,I=5,p=8\x1b\\");
+    let both_resp = wait_for_output(&output, &flushed);
+    assert!(
+        both_resp.starts_with("\x1b_Gi=10,I=5,p=8;EINVAL:") && both_resp.ends_with("\x1b\\"),
+        "expected EINVAL response when both i= and I= are specified, got {:?}",
+        both_resp
+    );
+
+    k9::assert_equal!(finish_and_take_output(term, output, flushed), "");
+}
+
+#[test]
+fn kitty_transmit_with_image_number_and_placement_responds_once() {
+    let (mut term, output, flushed) = kitty_test_term();
+
+    let seq = format!(
+        "\x1b_Ga=T,t=d,f=32,s=2,v=2,I=5,p=2;{}\x1b\\",
+        TINY_RGBA_BASE64
+    );
+    term.advance_bytes(seq.as_bytes());
+    k9::assert_equal!(
+        wait_for_output(&output, &flushed),
+        "\x1b_Gi=1,I=5,p=2;OK\x1b\\"
+    );
+
+    // Display by image number (including i=0,I=5) resolves to image id 1
+    term.advance_bytes(b"\x1b_Ga=p,i=0,I=5,p=9\x1b\\");
+    k9::assert_equal!(
+        wait_for_output(&output, &flushed),
+        "\x1b_Gi=1,I=5,p=9;OK\x1b\\"
+    );
+
+    // Display missing image number returns ENOENT with I=
+    term.advance_bytes(b"\x1b_Ga=p,I=77\x1b\\");
+    let missing_no = wait_for_output(&output, &flushed);
+    assert!(
+        missing_no.starts_with("\x1b_GI=77;ENOENT:") && missing_no.ends_with("\x1b\\"),
+        "expected ENOENT response for missing image number, got {:?}",
+        missing_no
+    );
+
+    // Transmit+Display where placement fails (r=0,h=0) must emit a single EINVAL response
+    let bad_place = format!(
+        "\x1b_Ga=T,t=d,f=32,s=2,v=2,i=50,p=1,r=0,h=0;{}\x1b\\",
+        TINY_RGBA_BASE64
+    );
+    term.advance_bytes(bad_place.as_bytes());
+    let bad_place_resp = wait_for_output(&output, &flushed);
+    assert!(
+        bad_place_resp.starts_with("\x1b_Gi=50,p=1;EINVAL:") && bad_place_resp.ends_with("\x1b\\"),
+        "expected single EINVAL response when placement fails, got {:?}",
+        bad_place_resp
+    );
+
+    k9::assert_equal!(finish_and_take_output(term, output, flushed), "");
+}
+
+#[test]
+fn kitty_chunked_transmit_and_display_responses_and_quiet() {
+    let (mut term, output, flushed) = kitty_test_term();
+    let (first, second) = TINY_RGBA_BASE64.split_at(8);
+
+    // Multi-chunk a=T with i= and p= sends one OK response after the final chunk
+    term.advance_bytes(format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=20,p=5,m=1;{first}\x1b\\").as_bytes());
+    term.advance_bytes(format!("\x1b_Gm=0;{second}\x1b\\").as_bytes());
+    k9::assert_equal!(
+        wait_for_output(&output, &flushed),
+        "\x1b_Gi=20,p=5;OK\x1b\\"
+    );
+
+    // Corrupt base64 in a continuation chunk must still return EINVAL instead of hanging
+    term.advance_bytes(format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=22,p=6,m=1;{first}\x1b\\").as_bytes());
+    term.advance_bytes(b"\x1b_Gm=0;***not-base64***\x1b\\");
+    let bad_chunk_resp = wait_for_output(&output, &flushed);
+    assert!(
+        bad_chunk_resp.starts_with("\x1b_Gi=22,p=6;EINVAL:") && bad_chunk_resp.ends_with("\x1b\\"),
+        "expected EINVAL for corrupt chunked base64, got {:?}",
+        bad_chunk_resp
+    );
+
+    // Multi-chunk with q=1 on the first chunk suppresses OK even when final chunk omits q=
+    term.advance_bytes(format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=21,q=1,m=1;{first}\x1b\\").as_bytes());
+    term.advance_bytes(format!("\x1b_Gm=0;{second}\x1b\\").as_bytes());
+
+    // 3-chunk transfer with q=1 on the middle chunk also suppresses OK
+    let (mid, tail) = second.split_at(8);
+    term.advance_bytes(format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=23,m=1;{first}\x1b\\").as_bytes());
+    term.advance_bytes(format!("\x1b_Gq=1,m=1;{mid}\x1b\\").as_bytes());
+    term.advance_bytes(format!("\x1b_Gm=0;{tail}\x1b\\").as_bytes());
+
+    k9::assert_equal!(finish_and_take_output(term, output, flushed), "");
+}
+
+#[test]
+fn kitty_anonymous_and_quiet_response_rules() {
+    let (mut term, output, flushed) = kitty_test_term();
+
+    // Anonymous images (no i=/I=, i=0, or I=0) send no response
+    let anon = format!("\x1b_Ga=T,t=d,f=32,s=2,v=2;{}\x1b\\", TINY_RGBA_BASE64);
+    term.advance_bytes(anon.as_bytes());
+    let zero_id = format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,i=0;{}\x1b\\", TINY_RGBA_BASE64);
+    term.advance_bytes(zero_id.as_bytes());
+    let zero_no = format!("\x1b_Ga=T,t=d,f=32,s=2,v=2,I=0;{}\x1b\\", TINY_RGBA_BASE64);
+    term.advance_bytes(zero_no.as_bytes());
+    term.advance_bytes(b"\x1b_Ga=p,I=0\x1b\\");
+
+    // q=1 suppresses OK on transmit, but still reports errors
+    let quiet_ok = format!(
+        "\x1b_Ga=t,t=d,f=32,s=2,v=2,i=30,q=1;{}\x1b\\",
+        TINY_RGBA_BASE64
+    );
+    term.advance_bytes(quiet_ok.as_bytes());
+
+    term.advance_bytes(b"\x1b_Ga=p,i=998,q=1\x1b\\");
+    let q1_err = wait_for_output(&output, &flushed);
+    assert!(
+        q1_err.starts_with("\x1b_Gi=998;ENOENT:") && q1_err.ends_with("\x1b\\"),
+        "q=1 must still report ENOENT (and no prior OK responses), got {:?}",
+        q1_err
+    );
+
+    // q=2 suppresses both OK and errors
+    term.advance_bytes(b"\x1b_Ga=p,i=998,q=2\x1b\\");
+    k9::assert_equal!(finish_and_take_output(term, output, flushed), "");
+}
