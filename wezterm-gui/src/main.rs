@@ -495,17 +495,13 @@ async fn async_run_terminal_gui(
 #[derive(Debug)]
 enum Publish {
     TryPathOrPublish(PathBuf),
+    TryPathNoPublish(PathBuf),
     NoConnectNoPublish,
     NoConnectButPublish,
 }
 
 impl Publish {
     pub fn resolve(mux: &Arc<Mux>, config: &ConfigHandle, always_new_process: bool) -> Self {
-        if mux.default_domain().domain_name() != config.default_domain.as_deref().unwrap_or("local")
-        {
-            return Self::NoConnectNoPublish;
-        }
-
         if always_new_process {
             return Self::NoConnectNoPublish;
         }
@@ -517,18 +513,32 @@ impl Publish {
             return Self::NoConnectNoPublish;
         }
 
-        match wezterm_client::discovery::resolve_gui_sock_path(
+        let gui_sock = wezterm_client::discovery::resolve_gui_sock_path(
             &crate::termwindow::get_window_class(),
-        ) {
-            Ok(path) => Self::TryPathOrPublish(path),
-            Err(_) => Self::NoConnectButPublish,
+        )
+        .ok();
+        let is_configured_default_domain = mux.default_domain().domain_name()
+            == config.default_domain.as_deref().unwrap_or("local");
+
+        Self::with_gui_sock(gui_sock, is_configured_default_domain)
+    }
+
+    /// `wezterm connect` overrides the default domain. Such a process can
+    /// spawn via an existing GUI, but must not publish itself: later
+    /// `wezterm start` invocations would then spawn into the wrong domain.
+    fn with_gui_sock(gui_sock: Option<PathBuf>, is_configured_default_domain: bool) -> Self {
+        match (gui_sock, is_configured_default_domain) {
+            (Some(path), true) => Self::TryPathOrPublish(path),
+            (Some(path), false) => Self::TryPathNoPublish(path),
+            (None, true) => Self::NoConnectButPublish,
+            (None, false) => Self::NoConnectNoPublish,
         }
     }
 
     pub fn should_publish(&self) -> bool {
         match self {
             Self::TryPathOrPublish(_) | Self::NoConnectButPublish => true,
-            Self::NoConnectNoPublish => false,
+            Self::TryPathNoPublish(_) | Self::NoConnectNoPublish => false,
         }
     }
 
@@ -540,7 +550,7 @@ impl Publish {
         domain: SpawnTabDomain,
         new_tab: bool,
     ) -> anyhow::Result<bool> {
-        if let Publish::TryPathOrPublish(gui_sock) = &self {
+        if let Publish::TryPathOrPublish(gui_sock) | Publish::TryPathNoPublish(gui_sock) = &self {
             let dom = config::UnixDomain {
                 socket_path: Some(gui_sock.clone()),
                 no_serve_automatically: true,
@@ -715,6 +725,23 @@ fn build_initial_mux(
 ) -> anyhow::Result<Arc<Mux>> {
     let domain: Arc<dyn Domain> = Arc::new(LocalDomain::new("local")?);
     setup_mux(domain, config, default_domain_name, default_workspace_name)
+}
+
+fn connect_to_start_command(connect: ConnectCommand) -> StartCommand {
+    StartCommand {
+        domain: Some(connect.domain_name),
+        class: connect.class,
+        workspace: connect.workspace,
+        position: connect.position,
+        prog: connect.prog,
+        new_tab: connect.new_tab,
+        // A new tab can only be created by asking the existing GUI
+        always_new_process: !connect.new_tab,
+        attach: true,
+        _cmd: false,
+        no_auto_connect: false,
+        cwd: None,
+    }
 }
 
 fn run_terminal_gui(opts: StartCommand, default_domain_name: Option<String>) -> anyhow::Result<()> {
@@ -1256,23 +1283,47 @@ fn run() -> anyhow::Result<()> {
         SubCommand::BlockingStart(_) => unreachable!(),
         SubCommand::Ssh(ssh) => run_ssh(ssh),
         SubCommand::Serial(serial) => run_serial(config, serial),
-        SubCommand::Connect(connect) => run_terminal_gui(
-            StartCommand {
-                domain: Some(connect.domain_name.clone()),
-                class: connect.class,
-                workspace: connect.workspace,
-                position: connect.position,
-                prog: connect.prog,
-                new_tab: connect.new_tab,
-                always_new_process: true,
-                attach: true,
-                _cmd: false,
-                no_auto_connect: false,
-                cwd: None,
-            },
-            Some(connect.domain_name),
-        ),
+        SubCommand::Connect(connect) => {
+            let domain_name = connect.domain_name.clone();
+            run_terminal_gui(connect_to_start_command(connect), Some(domain_name))
+        }
         SubCommand::LsFonts(cmd) => run_ls_fonts(config, &cmd),
         SubCommand::ShowKeys(cmd) => run_show_keys(config, &cmd),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn start_command_for(args: &[&str]) -> StartCommand {
+        connect_to_start_command(ConnectCommand::parse_from(args))
+    }
+
+    #[test]
+    fn connect_new_tab_uses_existing_gui() {
+        let start = start_command_for(&["connect", "--new-tab", "dom"]);
+        assert!(start.new_tab);
+        assert!(!start.always_new_process);
+        assert_eq!(start.domain.as_deref(), Some("dom"));
+
+        // Without --new-tab, connect keeps its own GUI process
+        assert!(start_command_for(&["connect", "dom"]).always_new_process);
+    }
+
+    #[test]
+    fn only_publish_for_configured_default_domain() {
+        let sock = || Some(PathBuf::from("gui-sock"));
+
+        let publish = Publish::with_gui_sock(sock(), true);
+        assert!(matches!(publish, Publish::TryPathOrPublish(_)));
+        assert!(publish.should_publish());
+
+        let publish = Publish::with_gui_sock(sock(), false);
+        assert!(matches!(publish, Publish::TryPathNoPublish(_)));
+        assert!(!publish.should_publish());
+
+        assert!(Publish::with_gui_sock(None, true).should_publish());
+        assert!(!Publish::with_gui_sock(None, false).should_publish());
     }
 }

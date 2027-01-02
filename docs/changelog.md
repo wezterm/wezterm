@@ -328,6 +328,8 @@ As features stabilize some brief notes about them will accumulate here.
   `PromptInputLine` and the debug overlay. Thanks to @dyxushuai! #7556
 * The default `hyperlink_rules` now include a trailing `=` in URLs, as found in
   query parameters without a value and base64 padding. #6321
+* `wezterm connect --new-tab` now opens the tab in the running GUI instead of
+  always starting a new GUI with its own window. #6145 #6179
 
 #### Updated
 * Bundled conpty.dll and OpenConsole.exe to build 1.22.250204002.nupkg
