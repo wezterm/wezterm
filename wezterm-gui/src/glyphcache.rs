@@ -652,7 +652,7 @@ impl GlyphCache {
         }
         metrics::histogram!("glyph_cache.glyph_cache.miss.rate").record(1.);
 
-        let glyph = match self.load_glyph(info, font, followed_by_space, num_cells) {
+        let glyph = match self.load_glyph(info, font, followed_by_space, num_cells, metrics) {
             Ok(g) => g,
             Err(err) => {
                 if err
@@ -705,6 +705,7 @@ impl GlyphCache {
         font: &Rc<LoadedFont>,
         followed_by_space: bool,
         num_cells: u8,
+        metrics: &RenderMetrics,
     ) -> anyhow::Result<Rc<CachedGlyph>> {
         let base_metrics;
         let idx_metrics;
@@ -809,6 +810,23 @@ impl GlyphCache {
                     glyph_width = glyph.width,
                 );
             }
+        };
+
+        // Cropping removes padding, but the advance and the right edge still need
+        // to fit the reserved cells when the pen moves by fixed columns.
+        let scale = if info.font_idx != 0
+            && glyph.has_color
+            && info.x_advance.get() > 0.
+            && !allow_width_overflow
+            && !self.fonts.config().experimental_pixel_positioning
+        {
+            let advance = info.x_advance.get() * metrics_only_scale;
+            let right =
+                (info.x_offset + glyph.bearing_x).get() * metrics_only_scale + glyph.width as f64;
+            let available = metrics.cell_size.width as f64 * num_cells;
+            scale.min(available / advance.max(right))
+        } else {
+            scale
         };
 
         let descender_adjust = if info.font_idx == 0 {

@@ -530,12 +530,7 @@ impl crate::TermWindow {
                     if let Some(texture) = texture {
                         // TODO: clipping, but we can do that based on pixels
 
-                        let pos_x = cluster_x_pos
-                            + if params.use_pixel_positioning {
-                                (glyph.x_offset + glyph.bearing_x).get() as f32
-                            } else {
-                                0.
-                            };
+                        let pos_x = cluster_x_pos;
 
                         if pos_x > params.pixel_width {
                             log::trace!("breaking on overflow {} > {}", pos_x, params.pixel_width);
